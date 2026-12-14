@@ -13,7 +13,7 @@ Este repositorio es un fork de [bowenliang123/dsh-context](https://github.com/bo
 - **Protección de imágenes en Markdown** — el texto que incluye imágenes se abre como texto sin procesar; sus imágenes solo se cargan al elegir Markdown.
 - **Cachés privadas** — los directorios de caché se crean con `0700` y los archivos con `0600`.
 - **Proveedor en los agentes de Flota** — la tarjeta del agente, la franja de detalles, el carril de colaboración y el propietario de la tarea muestran `proveedor · modelo (effort)`.
-- **Instalación solo desde el código fuente** — no se publica nada en npm; consulta «Instalación / actualización» más abajo.
+- Instala la versión compilada desde Discover o usa el código fuente local.
 
 **El mejor [plugin de DeepSeek Harness](https://www.deepseek.com/harness/) para el análisis y la gestión del contexto del agente.**
 
@@ -34,13 +34,23 @@ Este repositorio es un fork de [bowenliang123/dsh-context](https://github.com/bo
 
 ## Instalación / actualización
 
-`dsh-context` solo se instala desde el código fuente; este fork no se publica en npm. No instales el paquete de npm llamado `dsh-context`: es la versión original.
+Estos pasos requieren DSH con índices personalizados y actualizaciones por Git. En versiones anteriores, usa el código fuente como se indica abajo.
+
+En Plugins → Discover, añade este índice, instala `dsh-context` y actívalo. Cuando haya una versión nueva, recarga el índice y elige Actualizar.
+
+```text
+git+https://github.com/masszhou/dsh-plugin-mono.git
+```
+
+Si usas `link:`, comprueba primero que el plugin aparece, desinstala la copia local e instala desde el índice una vez. El paquete de npm es el original.
+
+### Desarrollo local
 
 Requisitos: [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`dsh`), Node.js 22.19+ o 24+, y pnpm.
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -244,7 +254,7 @@ Los botones de preset de Análisis del contexto guardan la selección como valor
 
 ## ¿Te gusta?
 
-Si `dsh-context` te ayudó a comprender qué lleva tu agente, agradecemos mucho una ⭐ en [GitHub](https://github.com/masszhou/dsh-context); ¡las incidencias y las PR son bienvenidas!
+Si `dsh-context` te ayudó a comprender qué lleva tu agente, agradecemos mucho una ⭐ en [GitHub](https://github.com/masszhou/dsh-context-customized); ¡las incidencias y las PR son bienvenidas!
 
 ## Licencia
 
