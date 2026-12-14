@@ -13,7 +13,7 @@ Ce dépôt est un fork de [bowenliang123/dsh-context](https://github.com/bowenli
 - **Protection des images Markdown** — un texte contenant des images s’ouvre en texte brut ; ses images ne se chargent qu’après avoir choisi Markdown.
 - **Caches privés** — les répertoires de cache sont créés en `0700` et les fichiers en `0600`.
 - **Fournisseur sur les agents de la Flotte** — la carte de l’agent, la bande de détails, la voie de collaboration et le propriétaire de la tâche affichent `fournisseur · modèle (effort)`.
-- **Installation depuis les sources uniquement** — rien n’est publié sur npm ; voir « Installation / Mise à jour » ci-dessous.
+- Installez la version précompilée via Discover ou utilisez les sources locales.
 
 **Le meilleur [plugin DeepSeek Harness](https://www.deepseek.com/harness/) pour analyser et gérer le contexte de l’agent.**
 
@@ -34,13 +34,23 @@ Ce dépôt est un fork de [bowenliang123/dsh-context](https://github.com/bowenli
 
 ## Installation / Mise à jour
 
-`dsh-context` s’installe uniquement depuis les sources ; ce fork n’est pas publié sur npm. N’installez pas le paquet npm nommé `dsh-context` : c’est la version d’origine.
+Ces étapes nécessitent une version de DSH avec index personnalisés et mises à jour Git. Sur les anciennes versions, utilisez les sources comme indiqué ci-dessous.
+
+Dans Plugins → Discover, ajoutez cet index, puis installez et activez `dsh-context`. Lorsqu’une nouvelle version paraît, actualisez l’index et choisissez Mettre à jour.
+
+```text
+git+https://github.com/masszhou/dsh-plugin-mono.git
+```
+
+Avec `link:`, vérifiez d’abord la présence du plugin, puis désinstallez la copie locale et installez le plugin depuis l’index une fois. Le paquet npm appartient au projet amont.
+
+### Développement local
 
 Prérequis : [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`dsh`), Node.js 22.19+ ou 24+, et pnpm.
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -244,7 +254,7 @@ Les boutons de préréglage d’Analyse du contexte enregistrent le choix comme 
 
 ## Vous aimez ?
 
-Si `dsh-context` vous a aidé à comprendre ce que votre agent emporte avec lui, une ⭐ sur [GitHub](https://github.com/masszhou/dsh-context) serait très appréciée ; les tickets et les PR sont également les bienvenus !
+Si `dsh-context` vous a aidé à comprendre ce que votre agent emporte avec lui, une ⭐ sur [GitHub](https://github.com/masszhou/dsh-context-customized) serait très appréciée ; les tickets et les PR sont également les bienvenus !
 
 ## Licence
 

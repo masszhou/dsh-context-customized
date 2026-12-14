@@ -145,7 +145,7 @@ Complete ALL of these before ANY commit:
 - Review all the commits/changes since last tagged release.
 - Review relevant recent issues and PRs; mention them in release notes and close resolved issues.
 - Releases are cut by tagging: `git tag vX.Y.Z && gh release create vX.Y.Z`.
-- Nothing is published to npm: the package is `private` and installs from a source checkout only (`pnpm install && pnpm run build && pnpm run register`).
+- Nothing is published to npm: the package is `private` and ships as a prebuilt Git package via Discover or a local checkout (`pnpm install && pnpm run build && pnpm run register`).
 - Write the release notes from the [release template](.github/release_template.md)
 
 <!-- CODEGRAPH_START -->

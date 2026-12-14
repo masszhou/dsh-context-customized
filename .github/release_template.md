@@ -1,10 +1,12 @@
 ## Install / Update
 
-`dsh-context` installs from this repository's source; it is not published to npm.
+On hosts supporting custom indexes and Git updates, open Plugins → Discover and add `git+https://github.com/masszhou/dsh-plugin-mono.git`. Install or update `dsh-context` from that index. The pinned release contains both bundles and runs no build scripts. The npm package belongs to upstream.
+
+For older hosts or local development, use a checkout instead.
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -39,7 +41,7 @@ pnpm run build
 - commit message ([commit_id](link_to_commit))
 - commit message ([commit_id](link_to_commit))
 
-[vPREV...vNEW](https://github.com/masszhou/dsh-context/compare/vPREV...vNEW) · N commits
+[vPREV...vNEW](https://github.com/masszhou/dsh-context-customized/compare/vPREV...vNEW) · N commits
 
 ## Contributors
 

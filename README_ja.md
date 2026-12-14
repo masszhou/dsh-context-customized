@@ -13,7 +13,7 @@
 - **Markdown 画像の保護** — 画像を含む本文は既定で原文表示となり、Markdown を選択した後にのみ画像を読み込みます。
 - **キャッシュは本人のみ閲覧可** — キャッシュのディレクトリは `0700`、ファイルは `0600` で作成します。
 - **Fleet にプロバイダーを表示** — Agent カード、詳細バー、協調レーン、タスクの担当者に `プロバイダー · モデル (effort)` を表示します。
-- **ソースからのみインストール** — npm には公開しません。下記「インストール / 更新」を参照してください。
+- Discover からビルド済み版をインストールできます。ソースからの開発にも対応しています。
 
 **Agent のコンテキストを可視化・管理するための最高の [DeepSeek Harness プラグイン](https://www.deepseek.com/harness/)。**
 
@@ -34,13 +34,23 @@
 
 ## インストール / 更新
 
-`dsh-context` はソースからのみインストールできます。本 Fork は npm に公開していません。npm 上の `dsh-context` という名前のパッケージは上流版のため、インストールしないでください。
+カスタムインデックスと Git 更新に対応する DSH が必要です。旧版では下記のソースからインストールしてください。
+
+Plugins → Discover で以下のインデックスを追加し、`dsh-context` をインストールして有効にします。新版が出たらインデックスを再読み込みし、更新を選びます。
+
+```text
+git+https://github.com/masszhou/dsh-plugin-mono.git
+```
+
+`link:` を使用中の場合は、掲載を確認してからローカル版を削除し、インデックスから一度インストールしてください。npm の同名パッケージは上流版です。
+
+### ローカル開発
 
 必要環境：[DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh)（`dsh`）、Node.js 22.19+ または 24+、pnpm。
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -244,7 +254,7 @@ Context Insights の期間プリセットボタンは、選択をデフォルト
 
 ## 気に入りましたか？
 
-`dsh-context` が Agent の保持内容を理解する助けになったなら、[GitHub](https://github.com/masszhou/dsh-context) で ⭐ を付けていただけると嬉しいです。issue / PR も歓迎します！
+`dsh-context` が Agent の保持内容を理解する助けになったなら、[GitHub](https://github.com/masszhou/dsh-context-customized) で ⭐ を付けていただけると嬉しいです。issue / PR も歓迎します！
 
 ## ライセンス
 

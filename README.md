@@ -13,7 +13,7 @@
 - **Markdown 图片防护** — 含图片的文本默认以原始文本显示，选择 Markdown 后才加载其中的图片。
 - **缓存仅本人可读** — 缓存目录以 `0700`、缓存文件以 `0600` 创建。
 - **Fleet 显示服务商** — Agent 卡片、详情条、跨 Agent 协作泳道和任务的归属 Agent 显示 `服务商 · 模型 (effort)`。
-- **仅支持源码安装** — 不发布到 npm，见下方“安装 / 更新”。
+- 通过 Discover 安装预编译版本，也可从源码开发。
 
 **适用于 Agent 上下文洞察与管理的最佳 [DeepSeek Harness 插件](https://www.deepseek.com/harness/)。**
 
@@ -34,13 +34,23 @@
 
 ## 安装 / 更新
 
-`dsh-context` 仅支持从源码安装，本 Fork 不发布到 npm。请勿安装 npm 上名为 `dsh-context` 的包，那是上游版本。
+以下步骤适用于支持自定义插件索引和 Git 更新的 DSH。旧版请按下方源码方式安装。
+
+在「插件 → 发现」中添加以下索引源，选择 `dsh-context` 安装并启用。新版本发布后刷新索引，点击「更新」。
+
+```text
+git+https://github.com/masszhou/dsh-plugin-mono.git
+```
+
+如果已使用 `link:`，先确认索引能加载，再移除旧安装并从索引安装一次。npm 上的同名包属于上游。
+
+### 本地源码开发
 
 环境要求：[DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh)（`dsh`）、Node.js 22.19+ 或 24+，以及 pnpm。
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -244,7 +254,7 @@ pnpm run build
 
 ## 喜欢它？
 
-如果 `dsh-context` 帮你了解 Agent 正在携带哪些内容，欢迎在 [GitHub](https://github.com/masszhou/dsh-context) 点亮 ⭐——也欢迎提交 issue / PR！
+如果 `dsh-context` 帮你了解 Agent 正在携带哪些内容，欢迎在 [GitHub](https://github.com/masszhou/dsh-context-customized) 点亮 ⭐——也欢迎提交 issue / PR！
 
 ## 许可证
 

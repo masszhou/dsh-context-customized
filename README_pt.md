@@ -13,7 +13,7 @@ Este repositório é um fork de [bowenliang123/dsh-context](https://github.com/b
 - **Proteção de imagens em Markdown** — texto com imagens abre como texto bruto; as imagens só carregam depois que você escolhe Markdown.
 - **Caches privados** — os diretórios de cache são criados com `0700` e os arquivos com `0600`.
 - **Provedor nos agentes da Frota** — o cartão do agente, a faixa de detalhes, a faixa de colaboração e o proprietário da tarefa mostram `provedor · modelo (effort)`.
-- **Instalação apenas pelo código-fonte** — nada é publicado no npm; veja “Instalar / Atualizar” abaixo.
+- Instale a versão compilada pelo Discover ou use o código-fonte local.
 
 **O melhor [plugin do DeepSeek Harness](https://www.deepseek.com/harness/) para insights e gerenciamento do contexto do agente.**
 
@@ -34,13 +34,23 @@ O `dsh-context` oferece recursos completos de gerenciamento do ciclo de vida do 
 
 ## Instalar / Atualizar
 
-`dsh-context` é instalado apenas pelo código-fonte; este fork não é publicado no npm. Não instale o pacote npm chamado `dsh-context` — ele é a versão original.
+Estas etapas exigem DSH com índices personalizados e atualizações por Git. Nas versões anteriores, use o código-fonte conforme indicado abaixo.
+
+Em Plugins → Discover, adicione este índice, instale `dsh-context` e ative o plugin. Quando houver uma nova versão, recarregue o índice e escolha Atualizar.
+
+```text
+git+https://github.com/masszhou/dsh-plugin-mono.git
+```
+
+Se usa `link:`, confirme que o plugin aparece, desinstale a cópia local e instale pelo índice uma vez. O pacote npm é do projeto original.
+
+### Desenvolvimento local
 
 Requisitos: [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`dsh`), Node.js 22.19+ ou 24+ e pnpm.
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -244,7 +254,7 @@ Os botões de predefinição dos Insights de contexto gravam a escolha como padr
 
 ## Gostou?
 
-Se o `dsh-context` ajudou você a entender o que seu agente está carregando, uma ⭐ no [GitHub](https://github.com/masszhou/dsh-context) será muito apreciada — e issues/PRs são bem-vindos!
+Se o `dsh-context` ajudou você a entender o que seu agente está carregando, uma ⭐ no [GitHub](https://github.com/masszhou/dsh-context-customized) será muito apreciada — e issues/PRs são bem-vindos!
 
 ## Licença
 

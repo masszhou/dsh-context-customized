@@ -13,7 +13,7 @@ Dieses Repository ist ein Fork von [bowenliang123/dsh-context](https://github.co
 - **Schutz vor Markdown-Bildern** — Text mit eingebetteten Bildern öffnet sich als Rohtext; die Bilder werden erst geladen, wenn du Markdown wählst.
 - **Private Caches** — Cache-Verzeichnisse werden mit `0700` und Cache-Dateien mit `0600` angelegt.
 - **Anbieter bei Flotten-Agenten** — Agentenkarte, Detailstreifen, Spur der Zusammenarbeit und Aufgabenbesitzer zeigen `Anbieter · Modell (effort)`.
-- **Nur Installation aus dem Quellcode** — nichts wird auf npm veröffentlicht; siehe „Installation / Aktualisierung“ unten.
+- Vorgefertigte Version über Discover oder lokale Entwicklung aus dem Quellcode.
 
 **Das beste [DeepSeek Harness-Plugin](https://www.deepseek.com/harness/) für Kontext-Einblicke und -Verwaltung deines Agents.**
 
@@ -34,13 +34,23 @@ Dieses Repository ist ein Fork von [bowenliang123/dsh-context](https://github.co
 
 ## Installation / Aktualisierung
 
-`dsh-context` wird nur aus dem Quellcode installiert; dieser Fork wird nicht auf npm veröffentlicht. Installiere nicht das npm-Paket namens `dsh-context` — das ist die Upstream-Version.
+Diese Schritte erfordern DSH mit eigenen Plugin-Indizes und Git-Updates. Bei älteren Versionen den Quellcode wie unten beschrieben verwenden.
+
+Unter Plugins → Discover diesen Index hinzufügen, dann `dsh-context` installieren und aktivieren. Bei einer neuen Version den Index aktualisieren und Update wählen.
+
+```text
+git+https://github.com/masszhou/dsh-plugin-mono.git
+```
+
+Bei `link:` zuerst den Eintrag prüfen, dann die lokale Installation entfernen und einmal über den Index installieren. Das npm-Paket stammt vom Originalprojekt.
+
+### Lokale Entwicklung
 
 Voraussetzungen: [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`dsh`), Node.js 22.19+ oder 24+ und pnpm.
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -244,7 +254,7 @@ Die Voreinstellungs-Schaltflächen von Kontext-Einblicke schreiben die Auswahl a
 
 ## Gefällt es dir?
 
-Wenn `dsh-context` dir geholfen hat zu verstehen, was dein Agent mit sich herumträgt, ist ein ⭐ auf [GitHub](https://github.com/masszhou/dsh-context) sehr willkommen — und Issues/PRs sind willkommen!
+Wenn `dsh-context` dir geholfen hat zu verstehen, was dein Agent mit sich herumträgt, ist ein ⭐ auf [GitHub](https://github.com/masszhou/dsh-context-customized) sehr willkommen — und Issues/PRs sind willkommen!
 
 ## Lizenz
 

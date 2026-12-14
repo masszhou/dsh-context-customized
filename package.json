@@ -1,17 +1,17 @@
 {
   "name": "dsh-context",
-  "version": "0.88.0",
+  "version": "0.88.1",
   "private": true,
   "description": "A DeepSeek Harness plugin for context insight and management, with context dashboard and context command, for understanding how the context is made of, and how it evolves.",
   "icon": "icon.svg",
   "author": "bowenliang123",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/masszhou/dsh-context.git"
+    "url": "git+https://github.com/masszhou/dsh-context-customized.git"
   },
-  "homepage": "https://github.com/masszhou/dsh-context",
+  "homepage": "https://github.com/masszhou/dsh-context-customized",
   "bugs": {
-    "url": "https://github.com/masszhou/dsh-context/issues"
+    "url": "https://github.com/masszhou/dsh-context-customized/issues"
   },
   "type": "module",
   "engines": {
@@ -41,6 +41,7 @@
   ],
   "scripts": {
     "build": "tsdown",
+    "distribution": "pnpm run build && node scripts/distribution.mjs",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "check": "node scripts/run-bash.mjs scripts/check.sh",

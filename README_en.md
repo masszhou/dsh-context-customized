@@ -13,7 +13,7 @@ This repository is a fork of [bowenliang123/dsh-context](https://github.com/bowe
 - **Markdown image guard** — text that embeds images opens as raw text; its images load only after you pick Markdown.
 - **Private caches** — cache directories are created `0700` and cache files `0600`.
 - **Provider on Fleet agents** — the agent card, the detail strip, the collaboration lane and the task owner show `provider · model (effort)`.
-- **Source install only** — nothing is published to npm; see "Install / Update" below.
+- Install the prebuilt plugin through Discover or use a local checkout.
 
 **The best [DeepSeek Harness plugin](https://www.deepseek.com/harness/) for Agent's context insights and management.**
 
@@ -34,13 +34,23 @@ This repository is a fork of [bowenliang123/dsh-context](https://github.com/bowe
 
 ## Install / Update
 
-`dsh-context` installs from source only; this fork is not published to npm. Do not install the npm package named `dsh-context` — that is the upstream build.
+These steps require DSH with custom plugin indexes and Git updates. For older hosts, use the local checkout below.
+
+In Plugins → Discover, add this index, then install and enable `dsh-context`. Refresh the index and choose Update when a newer version is available.
+
+```text
+git+https://github.com/masszhou/dsh-plugin-mono.git
+```
+
+For a `link:` installation, verify the listing first, then uninstall the local copy and install from the index once. The npm package belongs to upstream.
+
+### Local development
 
 Requirements: [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`dsh`), Node.js 22.19+ or 24+, and pnpm.
 
 ```sh
-git clone https://github.com/masszhou/dsh-context.git
-cd dsh-context
+git clone https://github.com/masszhou/dsh-context-customized.git
+cd dsh-context-customized
 pnpm install
 pnpm run build
 pnpm run register
@@ -244,7 +254,7 @@ The Context Insights preset buttons write the pick back as the stored default; e
 
 ## Like it?
 
-If `dsh-context` helped you understand what your agent is carrying around, a ⭐ on [GitHub](https://github.com/masszhou/dsh-context) is much appreciated — and issues/PRs are welcome!
+If `dsh-context` helped you understand what your agent is carrying around, a ⭐ on [GitHub](https://github.com/masszhou/dsh-context-customized) is much appreciated — and issues/PRs are welcome!
 
 ## License
 
