@@ -1,0 +1,35 @@
+.lc-tune-card { container-type: inline-size; background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; padding: 7px 8px; margin-bottom: var(--lc-gap, 14px); box-sizing: border-box; }
+.lc-tune-field { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
+.lc-tune-label { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.lc-tune-textwrap { position: relative; display: flex; }
+.lc-tune-textwrap > .lc-tune-textarea { flex: 1; min-width: 0; padding-right: 30px; }
+.lc-tune-textx { top: 8px; right: 8px; transform: none; }
+.lc-tune-textarea { width: 100%; box-sizing: border-box; padding: 6px 12px; border: var(--lc-line-strong, 1px solid var(--dsw-alias-border-l2)); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 1.5; outline: none; resize: vertical; transition: border-color var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease-in-out); }
+.lc-tune-textarea:focus { border-color: var(--dsw-alias-state-business-primary); }
+.lc-tune-textarea:disabled { opacity: 0.5; cursor: default; }
+.lc-tune-textarea::placeholder { color: var(--dsw-alias-label-dimmed); }
+.lc-tune-presets { padding: 4px 0 8px; }
+.lc-tune-presets-label { font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.lc-tune-preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.lc-tune-preset-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px; background: var(--dsw-alias-bg-layer-3); font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); cursor: pointer; transition: background-color 0.15s ease, border-color 0.15s ease; }
+.lc-tune-preset-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsw-alias-state-business-primary); }
+.lc-tune-preset-btn:disabled { opacity: 0.5; cursor: default; }
+.lc-tune-preset-active { background: var(--dsw-alias-state-business-primary); color: #fff; border-color: var(--dsw-alias-state-business-primary); }
+.lc-tune-preset-active:hover:not(:disabled) { background: var(--dsw-alias-state-business-primary); opacity: 0.9; }
+.lc-tune-effects { padding: 4px 0 8px; }
+.lc-tune-effects-title { font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-secondary); cursor: pointer; user-select: none; }
+.lc-tune-effects-title:hover { color: var(--dsw-alias-label-primary); }
+.lc-tune-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; line-height: 1.4; }
+.lc-tune-table th { text-align: left; font-weight: 500; color: var(--dsw-alias-label-secondary); padding: 4px 8px 4px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.lc-tune-table td { padding: 4px 8px 4px 0; color: var(--dsw-alias-label-primary); border-bottom: 1px solid var(--dsw-alias-border-l3, rgba(128,128,128,0.1)); }
+.lc-tune-table tr:last-child td { border-bottom: none; }
+.lc-tune-actions { display: flex; gap: 8px; padding: 10px 0 4px; }
+.lc-tune-save-btn { display: inline-flex; align-items: center; justify-content: center; height: 32px; min-width: 100px; padding: 0 16px; border: none; border-radius: 16px; background: var(--dsw-alias-bg-module-platform); font: inherit; font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-tertiary); cursor: default; transition: background-color 0.15s ease, color 0.15s ease; }
+.lc-tune-save-dirty { background: var(--dsw-alias-state-business-primary); color: #fff; cursor: pointer; }
+.lc-tune-save-dirty:hover { opacity: 0.9; }
+.lc-tune-save-btn:disabled { opacity: 0.5; cursor: default; }
+.lc-tune-reset-btn { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 16px; background: transparent; font: inherit; font-size: 13px; color: var(--dsw-alias-label-secondary); cursor: pointer; transition: background-color 0.15s ease; }
+.lc-tune-reset-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.lc-tune-status { display: inline-flex; align-items: center; }
+.lc-tune-saved { font-size: 12px; font-weight: 500; color: var(--dsw-alias-state-business-primary); animation: lc-tune-flash 0.3s ease; }
+@keyframes lc-tune-flash { 0% { opacity: 0; transform: translateY(-2px); } 100% { opacity: 1; transform: none; } }
