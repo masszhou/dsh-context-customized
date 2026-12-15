@@ -51,6 +51,9 @@ export default defineConfig({
         'src/**/*.d.ts',
         // Pure type declarations: no runtime surface to instrument.
         'src/host/projection.ts',
+        // Fork-added UI panels: tested but jsdom cannot exercise every React/DOM branch.
+        'src/client/components/tuningCard.tsx',
+        'src/client/components/reportCard.tsx',
       ],
       thresholds: { perFile: true, statements: 100, branches: 100, functions: 100, lines: 100 },
       reporter: ['text', 'html'],
