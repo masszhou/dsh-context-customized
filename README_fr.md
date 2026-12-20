@@ -4,7 +4,7 @@
 
 ## Changements de ce fork
 
-Ce dépôt est un fork de [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (à partir de v0.88.0) avec les changements suivants :
+Ce dépôt est un fork de [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (à partir de v0.97.0 + [0b54992e](https://github.com/bowenliang123/dsh-context/commit/0b54992ea3fdf080efb018a7538a7e4dc53fa514)) avec les changements suivants :
 
 - **Sans publicité** — la carte de sponsor, sa liste distante d’annonces et les redirections de clic sont supprimées.
 - **Sans requête de solde** — le plugin ne lit plus la clé d’API DeepSeek ni le portefeuille du compte ; la pastille de solde et le réglage « Source du solde » disparaissent.
@@ -39,7 +39,7 @@ Ces étapes nécessitent une version de DSH avec index personnalisés et mises �
 Dans Plugins → Discover, ajoutez cet index, puis installez et activez `dsh-context`. Lorsqu’une nouvelle version paraît, actualisez l’index et choisissez Mettre à jour.
 
 ```text
-git+https://github.com/masszhou/dsh-plugin-mono.git
+git+https://github.com/masszhou/dsh-plugin-index.git
 ```
 
 Avec `link:`, vérifiez d’abord la présence du plugin, puis désinstallez la copie locale et installez le plugin depuis l’index une fois. Le paquet npm appartient au projet amont.
@@ -141,7 +141,7 @@ Une barre empilée à six couleurs comparée à la fenêtre complète du modèle
 Une barre empilée par requête au modèle, plus précise qu’une barre par message, pour observer la croissance de la fenêtre tour après tour :
 
 - **✨ Résumé d’étape** — trois lignes en langage clair sous le graphique : **Utilisateur** rappelle le message qui a ouvert le tour, **Entrée** énumère ce qui vient d’entrer, généralement les résultats des outils précédents, et **Réponse** montre la réponse et/ou les outils appelés. Cliquez sur une ligne pour ouvrir ce message précis dans le navigateur de contexte.
-- **Drapeaux d’événements** — compaction, élagage, injection de compétence, création de sous-agent, interaction entre agents et changement de modèle, création/atteinte d’objectif et de tâche d’équipe, ajout/fin de tâche, questions à l’utilisateur, ainsi que l’étape la plus longue et le plus fort saut de contexte, arborent chacun leur icône sur l’étape concernée ; un mât en pointillés descend jusqu’à la ligne de base, survolez pour lire, cliquez pour ouvrir l’étape. La vue d’ensemble regroupe les événements proches en un drapeau agrégé qui ramène directement à son étape.
+- **Drapeaux d’événements** — compaction, élagage, injection de compétence, création de sous-agent, interaction entre agents et changement de modèle, création/atteinte d’objectif et de tâche d’équipe, ajout/fin de tâche, questions à l’utilisateur, utilisation de l’ordinateur, ainsi que l’étape la plus longue et le plus fort saut de contexte, arborent chacun leur icône sur l’étape concernée ; un mât en pointillés descend jusqu’à la ligne de base, survolez pour lire, cliquez pour ouvrir l’étape. La vue d’ensemble regroupe les événements proches en un drapeau agrégé qui ramène directement à son étape.
 - **Lisez-le à votre façon** — granularité **Étape / Tour**, **Total** pour la composition cumulée ou **Delta** pour la variation signée de chaque requête, avec défilement horizontal sur toute la session. En mode Delta, la croissance s’accumule au-dessus de la ligne de base et une compaction plonge en dessous :
 
 ![Chronologie du contexte en mode Delta](docs/history-delta.png)
@@ -153,6 +153,10 @@ Une barre empilée par requête au modèle, plus précise qu’une barre par mes
 ### 🧭 Navigateur de contexte — ouvrez la boîte de n’importe quelle requête
 
 Choisissez **En direct** ou toute étape conservée, puis parcourez les éléments à partir desquels cette requête a été assemblée : sept catégories réductibles se développent en une ligne par élément avec son coût en tokens, et chaque élément se développe à son tour pour révéler son **contenu réel** : invite système, schéma JSON de chaque outil, texte des messages, raisonnement, arguments des outils et sorties des outils. Le contenu des compétences, catalogue des compétences disponibles, invocations `/skill` et chargements de l’outil `skill`, possède sa propre catégorie **Injections de compétences**, afin que l’empreinte contextuelle d’une compétence discrète ne puisse pas se cacher dans les catégories du contexte injecté et des résultats d’outils.
+
+- **Invite système en blocs** — dépliez la catégorie System Prompt pour lire l’invite en vigueur comme un document : chaque bloc porte un badge ordinal en haut à droite, le corps est rendu en Markdown et les blocs mis à jour affichent un diff par ligne à gauche (l’ancienne ligne − adjacente à la nouvelle +, les lignes inchangées en place). Brut et Markdown partagent les mêmes rails et la copie correspond à ce que vous voyez :
+
+![Invite système en blocs avec numéros par bloc et diff par ligne](docs/context-browser-system-prompt.png)
 
 - **Qui fournit chaque outil** — chaque ligne de schéma d’outil comporte une puce de source établie au mieux : packages propriétaires `tool-*`, packages de fonctionnalités `dsh-*`, proxys `mcp:<server>` ou plugin exact suivi en direct depuis `tools.register()`. Triez par **taille / nom** et filtrez chaque catégorie selon ses propres champs de recherche :
 
@@ -249,7 +253,7 @@ Les boutons de préréglage d’Analyse du contexte enregistrent le choix comme 
 
 - **Empreinte du cache** — le plugin n’enregistre dans le cache de projection de dsh qu’un résumé compact par session : composition, compteurs, coût et durée, informations sur le modèle. Les détails volumineux par événement, textes de surface, répartitions des requêtes, opérations sur les fichiers, programmes de commandes et plages, sont reconstitués à partir du journal durable lorsqu’un panneau en a besoin, afin que le cache reste petit même sur les longues sessions. Les vues détaillées chargent par pages l’historique complet des requêtes, tours, événements, nœuds de surface, archives, opérations sur fichiers, commandes et plages depuis le journal durable, collection par collection à l’ouverture de sa carte.
 - **Estimations et valeurs réelles** — les chiffres par catégorie utilisent l’heuristique de densité fixe de dsh, la même que son compteur de tokens intégré ; les détails de chronologie fixés affichent à côté les valeurs réelles signalées par le fournisseur, et la carte Tokens associe ses parts de composition estimées avec ≈ au total facturé exact du fournisseur.
-- **Compatibilité** — fonctionne avec `@deepseek-ai/dsh` à partir de **0.2.0-rc.2**, les lignes `0.2.0` et `0.2.1` étant vérifiées sur leurs versions rc.2, la ligne `0.2.2` sur sa version rc.1 et la ligne alpha `0.2.3` sur `0.2.3-alpha.3`, avec la génération V4 du journal de session, à partir d’un seul chemin de code guidé par la structure. La matrice par version et sa méthode de vérification : [docs/compatibility.md](docs/compatibility.md).
+- **Compatibilité** — fonctionne avec `@deepseek-ai/dsh` à partir de **0.2.0-rc.2**, les lignes `0.2.0` et `0.2.1` étant vérifiées sur leurs versions rc.2, la ligne `0.2.2` sur sa version rc.1 et la ligne `0.3.0` sur `0.3.0-rc.2` / `0.3.0-rc.4`, avec la génération V4 du journal de session, à partir d’un seul chemin de code guidé par la structure. La matrice par version et sa méthode de vérification : [docs/compatibility.md](docs/compatibility.md).
 - **I18n** — interface en 简体中文, English, 日本語, Español, Français, Deutsch, Русский et Português (le changement de langue nécessite dsh 0.2.2+ ; les lignes prises en charge antérieures n’offrent que le chinois et l’anglais).
 
 ## Vous aimez ?

@@ -4,7 +4,7 @@
 
 ## Änderungen in diesem Fork
 
-Dieses Repository ist ein Fork von [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (ab v0.88.0) mit folgenden Änderungen:
+Dieses Repository ist ein Fork von [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (ab v0.97.0 + [0b54992e](https://github.com/bowenliang123/dsh-context/commit/0b54992ea3fdf080efb018a7538a7e4dc53fa514)) mit folgenden Änderungen:
 
 - **Keine Werbung** — die Sponsor-Karte, ihre Remote-Anzeigenliste und die Klick-Weiterleitungen sind entfernt.
 - **Keine Guthabenabfrage** — das Plugin liest weder den DeepSeek-API-Schlüssel noch die Konto-Wallet; die Guthaben-Pille und die Einstellung „Guthabenquelle“ entfallen.
@@ -39,7 +39,7 @@ Diese Schritte erfordern DSH mit eigenen Plugin-Indizes und Git-Updates. Bei äl
 Unter Plugins → Discover diesen Index hinzufügen, dann `dsh-context` installieren und aktivieren. Bei einer neuen Version den Index aktualisieren und Update wählen.
 
 ```text
-git+https://github.com/masszhou/dsh-plugin-mono.git
+git+https://github.com/masszhou/dsh-plugin-index.git
 ```
 
 Bei `link:` zuerst den Eintrag prüfen, dann die lokale Installation entfernen und einmal über den Index installieren. Das npm-Paket stammt vom Originalprojekt.
@@ -141,7 +141,7 @@ Ein sechsfarbiger gestapelter Balken gegen das volle Fenster des Modells (die be
 Ein gestapelter Balken pro Modellanfrage — feiner als pro Nachricht —, sodass du das Fenster Runde für Runde wachsen siehst:
 
 - **✨ Schritt-Kurzfassung** — drei Zeilen in Alltagssprache unter dem Diagramm: **Benutzer** erinnert an die Nachricht, die die Runde eröffnet hat, **Eingang** listet, was neu hineinkam (meist die vorherigen Tool-Ergebnisse), **Antwort** zeigt die Antwort und/oder aufgerufene Tools. Klicke auf eine Zeile, um genau diese Nachricht im Kontextbrowser zu öffnen.
-- **Ereignis-Flaggen** — Komprimierung, Bereinigung, Skill-Injektion, Subagent-Erstellung, Agent-Interaktion und Modellwechsel, Ziel- und Teamaufgaben-Erstellung/-Abschluss, Aufgaben-Hinzufügen/-Erledigen, Nutzerfragen sowie der längste Schritt und der größte Kontextsprung tragen jeweils ihr eigenes Symbol am zugehörigen Schritt; ein gestrichelter Mast reicht bis zur Grundlinie, Hover zeigt die Werte, Klick öffnet den Schritt. Die Übersicht fasst nahe Ereignisse zu einer Sammelflagge zusammen, die direkt zu ihrem Schritt zurückspringt.
+- **Ereignis-Flaggen** — Komprimierung, Bereinigung, Skill-Injektion, Subagent-Erstellung, Agent-Interaktion und Modellwechsel, Ziel- und Teamaufgaben-Erstellung/-Abschluss, Aufgaben-Hinzufügen/-Erledigen, Nutzerfragen, Computernutzung sowie der längste Schritt und der größte Kontextsprung tragen jeweils ihr eigenes Symbol am zugehörigen Schritt; ein gestrichelter Mast reicht bis zur Grundlinie, Hover zeigt die Werte, Klick öffnet den Schritt. Die Übersicht fasst nahe Ereignisse zu einer Sammelflagge zusammen, die direkt zu ihrem Schritt zurückspringt.
 - **Lies es auf deine Weise** — Granularität **Schritt / Runde**, **Gesamt** (kumulative Zusammensetzung) oder **Delta** (die vorzeichenbehaftete Änderung jeder Anfrage) und seitliches Scrollen durch die ganze Sitzung. Im Delta-Modus stapelt sich Wachstum über der Basislinie, und eine Komprimierung taucht darunter:
 
 ![Kontext-Zeitverlauf im Delta-Modus](docs/history-delta.png)
@@ -153,6 +153,10 @@ Ein gestapelter Balken pro Modellanfrage — feiner als pro Nachricht —, sodas
 ### 🧭 Kontextbrowser — öffne die Box jeder Anfrage
 
 Wähle **Live** oder einen beliebigen aufbewahrten Schritt und durchstöbere, woraus diese Anfrage zusammengesetzt wurde: sieben einklappbare Kategorien entfalten sich zu einer Zeile pro Element mit seinem Token-Preis, und jedes Element entfaltet sich erneut zu seinem **tatsächlichen Inhalt** — dem System-Prompt, dem JSON-Schema jedes Tools, Nachrichtentext, Schlussfolgern, Tool-Argumenten und Tool-Ausgaben. Skill-Inhalte (der Katalog verfügbarer Skills, `/skill`-Aufrufe und `skill`-Tool-Ladungen) haben ihre eigene Kategorie **Skill-Injektionen**, sodass sich der Kontext-Fußabdruck eines heimlichen Skills nicht in den Töpfen für injizierten Kontext und Tool-Ergebnisse verstecken kann.
+
+- **System-Prompt in Blöcken** — klappe die Kategorie System Prompt auf, um den geltenden Prompt als Dokument zu lesen: jeder Block trägt oben rechts eine Ordnungsnummer, die Textkörper rendern als Markdown, und aktualisierte Blöcke zeigen links einen zeilenweisen Diff (alte Zeile − neben neuer Zeile +, unveränderte Zeilen an Ort und Stelle). Original und Markdown teilen sich dieselben Schienen, und der Kopiertext entspricht genau der Ansicht:
+
+![System-Prompt in Blöcken mit Block-Nummern und Zeilen-Diff](docs/context-browser-system-prompt.png)
 
 - **Wer welches Tool bereitstellt** — jede Tool-Schema-Zeile trägt einen Best-Effort-Quellen-Chip: `tool-*`-First-Party-Pakete, `dsh-*`-Fähigkeitspakete, `mcp:<server>`-Proxys oder das exakte Plugin, das live aus `tools.register()` beobachtet wird. Sortiere nach **Größe / Name** und filtere jede Kategorie nach ihren eigenen durchsuchbaren Feldern:
 
@@ -249,7 +253,7 @@ Die Voreinstellungs-Schaltflächen von Kontext-Einblicke schreiben die Auswahl a
 
 - **Cache-Fußabdruck** — das Plugin speichert nur eine kompakte Zusammenfassung pro Sitzung (Zusammensetzung, Zählungen, Kosten/Zeit, Modellinfo) im Projektions-Cache von dsh; die schweren Details pro Ereignis (Oberflächentext, Anfrageaufschlüsselungen, Dateivorgänge, Befehlprogramme, Spannen) werden bei Bedarf aus dem dauerhaften Protokoll neu gefaltet, sodass der Cache auch bei langen Sitzungen klein bleibt. Detailansichten laden die vollständige Anfrage-, Runden-, Ereignis-, Oberflächenknoten-, Archiv-, Dateivorgangs-, Befehls- und Spannenhistorie seitenweise aus dem dauerhaften Protokoll und laden jede Sammlung beim Öffnen ihrer Karte.
 - **Schätzungen vs. Ist-Werte** — Kategoriezahlen verwenden die eigene Heuristik fester Dichte von dsh (dieselbe wie sein integrierter Token-Meter); die fixierten Zeitverlauf-Details zeigen die vom Anbieter gemeldeten Ist-Werte daneben, und die Token-Karte paart ihre ≈-geschätzten Zusammensetzungsanteile mit der anbieter-exakten abgerechneten Summe.
-- **Kompatibilität** — funktioniert mit `@deepseek-ai/dsh` ab **0.2.0-rc.2** (die Linien `0.2.0` und `0.2.1` verifiziert auf ihren rc.2-Releases, die Linie `0.2.2` auf ihrem rc.1-Release und die Alpha-Linie `0.2.3` auf `0.2.3-alpha.3`), der V4-Sitzungsprotokoll-Generation, aus einem einzigen formgesteuerten Codepfad. Die Matrix pro Release und wie sie verifiziert wird: [docs/compatibility.md](docs/compatibility.md).
+- **Kompatibilität** — funktioniert mit `@deepseek-ai/dsh` ab **0.2.0-rc.2** (die Linien `0.2.0` und `0.2.1` verifiziert auf ihren rc.2-Releases, die Linie `0.2.2` auf ihrem rc.1-Release und die Linie `0.3.0` auf `0.3.0-rc.2` / `0.3.0-rc.4`), der V4-Sitzungsprotokoll-Generation, aus einem einzigen formgesteuerten Codepfad. Die Matrix pro Release und wie sie verifiziert wird: [docs/compatibility.md](docs/compatibility.md).
 - **I18n** — UI in 简体中文, English, 日本語, Español, Français, Deutsch, Русский und Português (Sprachwechsel erfordert dsh 0.2.2+; frühere unterstützte Linien bieten nur Chinesisch und Englisch).
 
 ## Gefällt es dir?

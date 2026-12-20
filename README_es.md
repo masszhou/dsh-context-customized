@@ -4,7 +4,7 @@
 
 ## Cambios en este fork
 
-Este repositorio es un fork de [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (desde v0.88.0) con estos cambios:
+Este repositorio es un fork de [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (desde v0.97.0 + [0b54992e](https://github.com/bowenliang123/dsh-context/commit/0b54992ea3fdf080efb018a7538a7e4dc53fa514)) con estos cambios:
 
 - **Sin anuncios** — se eliminan la tarjeta de patrocinio, su lista remota de anuncios y las redirecciones de clic.
 - **Sin consulta de saldo** — el plugin ya no lee la clave de API de DeepSeek ni el monedero de la cuenta; desaparecen la cápsula de saldo y el ajuste «Origen del saldo».
@@ -39,7 +39,7 @@ Estos pasos requieren DSH con índices personalizados y actualizaciones por Git.
 En Plugins → Discover, añade este índice, instala `dsh-context` y actívalo. Cuando haya una versión nueva, recarga el índice y elige Actualizar.
 
 ```text
-git+https://github.com/masszhou/dsh-plugin-mono.git
+git+https://github.com/masszhou/dsh-plugin-index.git
 ```
 
 Si usas `link:`, comprueba primero que el plugin aparece, desinstala la copia local e instala desde el índice una vez. El paquete de npm es el original.
@@ -141,7 +141,7 @@ Una barra apilada de seis colores sobre la ventana completa del modelo (las dos 
 Una barra apilada por solicitud al modelo, más detallada que por mensaje, para ver crecer la ventana turno a turno:
 
 - **✨ Resumen del paso**: tres filas en lenguaje sencillo bajo el gráfico: **Usuario** recupera el mensaje que abrió el turno, **Entrada** enumera lo que acaba de entrar, normalmente los resultados de herramientas anteriores, y **Respuesta** muestra la respuesta o las herramientas llamadas. Haz clic en una fila para abrir ese mensaje exacto en el Explorador de contexto.
-- **Banderas de eventos**: compactación, poda, inyección de habilidades, creación de subagentes, interacción entre agentes y cambios de modelo, creación/finalización de objetivos y tareas de equipo, alta/finalización de tareas, preguntas al usuario, además del paso más largo y el mayor salto de contexto, lucen su propio icono en el paso correspondiente; un mástil discontinuo llega hasta la línea base, pasa el cursor para leerlo y haz clic para abrir el paso. En la vista general, los eventos cercanos se agrupan en una bandera agregada que vuelve directo a su paso.
+- **Banderas de eventos**: compactación, poda, inyección de habilidades, creación de subagentes, interacción entre agentes y cambios de modelo, creación/finalización de objetivos y tareas de equipo, alta/finalización de tareas, preguntas al usuario, uso de la computadora, además del paso más largo y el mayor salto de contexto, lucen su propio icono en el paso correspondiente; un mástil discontinuo llega hasta la línea base, pasa el cursor para leerlo y haz clic para abrir el paso. En la vista general, los eventos cercanos se agrupan en una bandera agregada que vuelve directo a su paso.
 - **Léelo como prefieras**: granularidad **Paso / Turno**, **Total** (composición acumulada) o **Delta** (cambio con signo de cada solicitud), y desplazamiento lateral por toda la sesión. En modo Delta, el crecimiento se apila sobre la línea base y una compactación cae por debajo:
 
 ![Cronología del contexto en modo Delta](docs/history-delta.png)
@@ -153,6 +153,10 @@ Una barra apilada por solicitud al modelo, más detallada que por mensaje, para 
 ### 🧭 Explorador de contexto: abre la caja de cualquier solicitud
 
 Elige **En vivo** o cualquier paso conservado, y explora con qué se ensambló esa solicitud: siete categorías plegables se expanden en una fila por elemento con su coste en tokens, y cada elemento vuelve a expandirse en su **contenido real**: el prompt del sistema, el esquema JSON de cada herramienta, el texto de los mensajes, el razonamiento, los argumentos de herramientas y sus salidas. El contenido de habilidades, incluidos el catálogo de habilidades disponibles, las invocaciones de `/skill` y las cargas de la herramienta `skill`, tiene su propia categoría **Inyecciones de habilidades**, para que la huella de contexto de una habilidad sigilosa no pueda ocultarse entre el contexto inyectado y los resultados de herramientas.
+
+- **Prompt del sistema en bloques**: expande la categoría System Prompt para leer el prompt vigente como un documento: cada bloque lleva una insignia ordinal arriba a la derecha, el cuerpo se muestra como Markdown y los bloques actualizados muestran un diff por línea a la izquierda (la línea antigua − junto a la nueva +, las sin cambios en su sitio). Original y Markdown comparten los mismos rieles y la copia coincide con lo que ves:
+
+![Prompt del sistema en bloques con ordinales por bloque y diff por línea](docs/context-browser-system-prompt.png)
 
 - **Quién proporciona cada herramienta**: cada fila de esquema de herramienta incluye una etiqueta de origen obtenida con la mayor precisión posible: paquetes propios `tool-*`, paquetes de capacidades `dsh-*`, proxies `mcp:<server>` o el plugin exacto observado en vivo desde `tools.register()`. Ordena por **tamaño / nombre** y filtra cada categoría por sus propios campos de búsqueda:
 
@@ -249,7 +253,7 @@ Los botones de preset de Análisis del contexto guardan la selección como valor
 
 - **Huella de caché**: el plugin solo guarda puntos de control con un resumen compacto por sesión (composición, recuentos, coste/tiempo e información del modelo) en la caché de proyecciones de dsh; los detalles pesados por evento (texto de superficie, desgloses de solicitudes, operaciones de archivos, programas de comandos e intervalos) se reconstruyen a partir del registro persistente cuando un panel los necesita, de modo que la caché sigue siendo pequeña incluso en sesiones largas. Las vistas de detalle cargan por páginas el historial completo de solicitudes, turnos, eventos, nodos de superficie, archivo, operaciones de archivos, comandos e intervalos desde el registro persistente, y cargan cada colección cuando se abre su tarjeta.
 - **Estimaciones y valores reales**: las cifras por categoría usan la heurística de densidad fija propia de dsh, la misma que su medidor de tokens integrado; los detalles fijados de la cronología muestran los valores reales informados por el proveedor junto a ellas, y la tarjeta Tokens combina sus proporciones de composición estimadas con ≈ y el total facturado exacto del proveedor.
-- **Compatibilidad**: funciona con `@deepseek-ai/dsh` desde **0.2.0-rc.2** (las líneas `0.2.0` y `0.2.1` verificadas en sus versiones rc.2, la línea `0.2.2` en su versión rc.1 y la línea alfa `0.2.3` en `0.2.3-alpha.3`), la generación V4 del registro de sesiones, desde una única ruta de código orientada por la forma. La matriz por versión y cómo se verifica: [docs/compatibility.md](docs/compatibility.md).
+- **Compatibilidad**: funciona con `@deepseek-ai/dsh` desde **0.2.0-rc.2** (las líneas `0.2.0` y `0.2.1` verificadas en sus versiones rc.2, la línea `0.2.2` en su versión rc.1 y la línea `0.3.0` en `0.3.0-rc.2` / `0.3.0-rc.4`), la generación V4 del registro de sesiones, desde una única ruta de código orientada por la forma. La matriz por versión y cómo se verifica: [docs/compatibility.md](docs/compatibility.md).
 - **I18n**: interfaz en chino simplificado, inglés, japonés, español, francés, alemán, ruso y portugués (cambiar de idioma requiere dsh 0.2.2+; las líneas admitidas anteriores solo ofrecen chino e inglés).
 
 ## ¿Te gusta?

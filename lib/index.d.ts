@@ -1,12 +1,12 @@
 /**
- * dsh-context v0.88.1
+ * dsh-context v0.97.1
  * A DeepSeek Harness plugin for context insight and management, with context dashboard and context command, for understanding how the context is made of, and how it evolves.
  * @author bowenliang123
  * @license Apache-2.0
  * @homepage https://github.com/masszhou/dsh-context-customized
- * @built 2026-12-14T11:35:08+01:00
- * @commit c57964bc2c01 on main
- * @commit-date 2026-12-14T11:35:07+01:00
+ * @built 2026-12-20T17:29:43+01:00
+ * @commit 7dee024df3ce on main
+ * @commit-date 2026-12-20T16:13:57+01:00
  */
 
 import "zod";
@@ -64,6 +64,7 @@ interface TimelineState {
   assistantCallTokens: number;
   systemTokens: number;
   systems?: SystemPromptNode[];
+  systemArchive?: SystemPromptNode[];
   toolsTokens: number;
   model?: string;
   provider?: string;
@@ -86,6 +87,8 @@ interface TimelineState {
   archiveFloor?: number;
   detailRev?: number;
   timing?: TimingTotals;
+  timingDays?: Record<string, TimingDay>;
+  tokenDays?: Record<string, TokenPartTotals>;
   stepStart?: {
     time: number;
     firstToken?: number;
@@ -103,6 +106,7 @@ interface TimelineState {
   callNames: Record<string, {
     name: string;
     start: number;
+    day?: string;
     argsRaw?: string;
     transport?: true;
   }>;
@@ -123,6 +127,7 @@ interface TimelineState {
   pendingCodeCmds?: Record<string, CommandStateRecord[]>;
   pendingCodeOps?: Record<string, FileOpRecord[]>;
   pendingCodeStarts?: Record<string, number>;
+  cuaMarkedReqSeq?: number;
 }
 interface CumulativeTotals {
   turns: number;
@@ -148,10 +153,23 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 type Category = 'user' | 'inject' | 'skill' | 'assistant' | 'tool';
+interface SystemPromptSection {
+  name: string;
+  order?: number;
+  state: 'active' | 'retired';
+  contentIndex?: number;
+  noticeIndex?: number[];
+}
 interface SystemPromptNode {
   seq: number;
   time: number;
   tokens: number;
+  position?: number;
+  gone?: number;
+  sections?: SystemPromptSection[];
+  reset?: boolean;
+  complete?: boolean;
+  rebuilt?: boolean;
 }
 interface TimelineCounts {
   turns: number;
@@ -187,6 +205,9 @@ interface ActivityDay {
 interface ContextActivity {
   days: Record<string, ActivityDay>;
 }
+declare const TOKEN_PART_KEYS: readonly ['system', 'tools', 'user', 'inject', 'skill', 'toolCalls', 'thinking', 'answers', 'unattributed'];
+type TokenPartKey = (typeof TOKEN_PART_KEYS)[number];
+type TokenPartTotals = Partial<Record<TokenPartKey, number>>;
 interface SkillInfo {
   name: string;
   description: string;
@@ -195,18 +216,22 @@ interface SkillInfo {
 }
 type DefaultGranularity = 'step' | 'turn';
 type DefaultTimelineMode = 'total' | 'delta';
+type DefaultTimelineMetric = 'duration' | 'tps' | 'cache' | 'none';
 type DefaultDeltaBase = 'step' | 'turn';
 type DefaultFileSort = 'count' | 'lines' | 'latest' | 'path' | 'name';
 type DefaultToolSort = 'size' | 'count' | 'name';
 type DefaultPlacement = 'all' | 'tab' | 'sidebar' | 'hide';
-type InsightsEntry = 'show' | 'hide';
+type ShowHide = 'show' | 'hide';
+type InsightsEntry = ShowHide;
 type OverviewAutoSteps = 'off' | '100' | '200' | '300';
 type DefaultOverviewRange = 'today' | '7d' | '30d';
-type FleetTab = 'show' | 'hide';
+type FleetTab = ShowHide;
+type SessionPanelCard = ShowHide;
 interface PluginSettings {
   defaultPlacement: DefaultPlacement;
   defaultGranularity: DefaultGranularity;
   defaultTimelineMode: DefaultTimelineMode;
+  defaultTimelineMetric: DefaultTimelineMetric;
   defaultDeltaBase: DefaultDeltaBase;
   defaultToolSort: DefaultToolSort;
   defaultFileSort: DefaultFileSort;
@@ -214,6 +239,7 @@ interface PluginSettings {
   overviewAutoSteps: OverviewAutoSteps;
   defaultOverviewRange: DefaultOverviewRange;
   fleetTab: FleetTab;
+  sessionPanelCard: SessionPanelCard;
   promptPrefix: string;
   promptSuffix: string;
 }
@@ -255,6 +281,7 @@ interface Snapshot extends SurfaceNodeWindow {
   toolCalls?: number;
   toolTally?: Record<string, number>;
   programTally?: Record<string, number>;
+  skillNames?: string[];
   humanInputs?: number;
   answers?: number;
   lastUser?: string;
@@ -265,7 +292,10 @@ interface Snapshot extends SurfaceNodeWindow {
   events: ContextEventRecord[];
   cost?: SessionCostUsage;
   timing?: TimingTotals;
+  timingDays?: Record<string, TimingDay>;
+  tokenDays?: Record<string, TokenPartTotals>;
   systems?: SystemPromptNode[];
+  systemArchive?: SystemPromptNode[];
   fileOps?: FileOpRecord[];
   fileOpsFloor?: number;
   commands?: CommandRecord[];
@@ -288,6 +318,7 @@ interface CostPriceFace {
   via: string;
   confidence: CostConfidence;
   canonical?: string;
+  deepseekPeak?: true;
 }
 interface CostPriceMiss {
   provider: string;
@@ -306,6 +337,7 @@ interface ContextTimelineDetail extends SurfaceNodeWindow {
   head?: ContextTimeline;
   requests: RequestRecord[];
   events: ContextEventRecord[];
+  systemArchive?: SystemPromptNode[];
   fileOps?: FileOpRecord[];
   fileOpsFloor?: number;
   commands?: CommandRecord[];
@@ -391,25 +423,22 @@ interface ToolTimingTotals {
   calls: number;
   ms: number;
 }
-interface TimingTotals {
+declare const TIMING_OPTIONAL_KEYS: readonly ['reasoningMs', 'reasoningBlocks', 'textMs', 'textBlocks', 'toolArgMs', 'toolArgBlocks', 'speedTokens', 'speedMs', 'idleMs'];
+type TimingOptionalKey = (typeof TIMING_OPTIONAL_KEYS)[number];
+type TimingOptionalFigures = { [K in TimingOptionalKey]?: number; };
+type TimingTotals = TimingOptionalFigures & {
   wallMs: number;
   ttftMs: number;
   genMs: number;
-  reasoningMs?: number;
-  reasoningBlocks?: number;
-  textMs?: number;
-  textBlocks?: number;
-  toolArgMs?: number;
-  toolArgBlocks?: number;
-  speedTokens?: number;
-  speedMs?: number;
   calls: number;
   toolsMs: number;
   toolBusyMs?: number;
-  idleMs?: number;
   toolCalls: number;
   tools: Record<string, ToolTimingTotals>;
-}
+};
+type TimingDay = Omit<TimingTotals, 'tools' | 'toolBusyMs'> & {
+  toolBusyMs: number;
+};
 interface CostModelUsage {
   peak?: CostBucketTotals;
   off?: CostBucketTotals;
@@ -465,7 +494,7 @@ interface ContextEventRecord {
   seq: number;
   ord?: number;
   time: number;
-  kind: 'compaction' | 'prune' | 'inject' | 'model' | 'mode' | 'agent' | 'goal-create' | 'goal-complete' | 'todo-add' | 'todo-done' | 'ask' | 'team-task-create' | 'team-task-complete';
+  kind: 'compaction' | 'prune' | 'inject' | 'model' | 'mode' | 'agent' | 'goal-create' | 'goal-complete' | 'todo-add' | 'todo-done' | 'ask' | 'team-task-create' | 'team-task-complete' | 'cua';
   form?: string;
   tokens?: number;
   grossTokens?: number;
@@ -524,6 +553,7 @@ export declare const Config: z$1<Schemastery.ObjectS<NoInfer<{
   defaultPlacement: z$1<"all" | "hide" | "sidebar" | "tab", "all" | "hide" | "sidebar" | "tab", "defined">;
   defaultGranularity: z$1<"step" | "turn", "step" | "turn", "defined">;
   defaultTimelineMode: z$1<"delta" | "total", "delta" | "total", "defined">;
+  defaultTimelineMetric: z$1<"cache" | "duration" | "none" | "tps", "cache" | "duration" | "none" | "tps", "defined">;
   defaultDeltaBase: z$1<"step" | "turn", "step" | "turn", "defined">;
   defaultToolSort: z$1<"count" | "name" | "size", "count" | "name" | "size", "defined">;
   defaultFileSort: z$1<"count" | "latest" | "lines" | "name" | "path", "count" | "latest" | "lines" | "name" | "path", "defined">;
@@ -531,6 +561,7 @@ export declare const Config: z$1<Schemastery.ObjectS<NoInfer<{
   overviewAutoSteps: z$1<"100" | "200" | "300" | "off", "100" | "200" | "300" | "off", "defined">;
   defaultOverviewRange: z$1<"30d" | "7d" | "today", "30d" | "7d" | "today", "defined">;
   fleetTab: z$1<"hide" | "show", "hide" | "show", "defined">;
+  sessionPanelCard: z$1<"hide" | "show", "hide" | "show", "defined">;
   promptPrefix: z$1<string, string, "defined">;
   promptSuffix: z$1<string, string, "defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
@@ -546,6 +577,7 @@ export declare const Config: z$1<Schemastery.ObjectS<NoInfer<{
   defaultPlacement: z$1<"all" | "hide" | "sidebar" | "tab", "all" | "hide" | "sidebar" | "tab", "defined">;
   defaultGranularity: z$1<"step" | "turn", "step" | "turn", "defined">;
   defaultTimelineMode: z$1<"delta" | "total", "delta" | "total", "defined">;
+  defaultTimelineMetric: z$1<"cache" | "duration" | "none" | "tps", "cache" | "duration" | "none" | "tps", "defined">;
   defaultDeltaBase: z$1<"step" | "turn", "step" | "turn", "defined">;
   defaultToolSort: z$1<"count" | "name" | "size", "count" | "name" | "size", "defined">;
   defaultFileSort: z$1<"count" | "latest" | "lines" | "name" | "path", "count" | "latest" | "lines" | "name" | "path", "defined">;
@@ -553,6 +585,7 @@ export declare const Config: z$1<Schemastery.ObjectS<NoInfer<{
   overviewAutoSteps: z$1<"100" | "200" | "300" | "off", "100" | "200" | "300" | "off", "defined">;
   defaultOverviewRange: z$1<"30d" | "7d" | "today", "30d" | "7d" | "today", "defined">;
   fleetTab: z$1<"hide" | "show", "hide" | "show", "defined">;
+  sessionPanelCard: z$1<"hide" | "show", "hide" | "show", "defined">;
   promptPrefix: z$1<string, string, "defined">;
   promptSuffix: z$1<string, string, "defined">;
 }>>, "plain">;
