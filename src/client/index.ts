@@ -49,6 +49,8 @@ import './styles/pulseFiles.css'
 import './styles/overview.css'
 import './styles/contextPanel.css'
 import './styles/dateRange.css'
+import './styles/tuning.css'
+import './styles/report.css'
 
 const NS = 'dsh-context'
 

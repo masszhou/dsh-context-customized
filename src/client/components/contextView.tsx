@@ -58,6 +58,8 @@ import { dnaDeltaMaximaOf, timelineBandsOf, type TimelineBand } from '../dna'
 import { openFleetView, subscribeContextFocus, takeContextFocusRequest, useFleetMemberFocus, type ContextFocusRequest } from '../viewFocus'
 import { revealInScrollParent } from '../revealScroll'
 import { makeErrorBoundary } from './errorBoundary'
+import { makeTuningCard } from './tuningCard'
+import { makeReportCard } from './reportCard'
 import { trimRetentionMap } from '../retention'
 import { remoteStateOf } from './useRemoteState'
 import { useFileOpener, useFilePreview } from '../useFileOpener'
@@ -129,6 +131,8 @@ export function makeContextView(
   const Skeletons = makeCardSkeletons(kit)
   const AgentGraph = makeAgentGraph(ctx, kit, heads)
   const ErrorBoundary = makeErrorBoundary(t)
+  const TuningCard = makeTuningCard(kit, settings)
+  const ReportCard = makeReportCard()
 
   function ContextViewBody(props: ContextViewProps): ReactElement {
     const sessionId = props.sessionId
@@ -879,6 +883,9 @@ export function makeContextView(
           <StatsTiming timing={data.timing ?? null} spans={data.spans} requests={data.requests}
             locale={activeLocale} reserve={spansReserved} linkKey={cardLink.timingLink} onLink={cardLink.onTimingHover} />
         </div>
+
+        <TuningCard locale={activeLocale} />
+        <ReportCard data={data} pressure={pressure} breakdown={breakdown} usage={usage} locale={activeLocale} />
 
         <div className="lc-cols lc-cols-main">
           <div className="lc-col flex-1 min-w-[min(360px,100%)]" ref={leftColRef}>{compositionCard}{timelineCard}</div>
