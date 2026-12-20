@@ -4,7 +4,7 @@
 
 ## Changes in this fork
 
-This repository is a fork of [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (from v0.88.0) with these changes:
+This repository is a fork of [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) (from v0.97.0 + [0b54992e](https://github.com/bowenliang123/dsh-context/commit/0b54992ea3fdf080efb018a7538a7e4dc53fa514)) with these changes:
 
 - **No ads** — the sponsor card, its remote ad list and the click-through redirects are removed.
 - **No balance query** — the plugin no longer reads the DeepSeek API key or the account wallet; the balance pill and the "Balance source" setting are gone.
@@ -39,7 +39,7 @@ These steps require DSH with custom plugin indexes and Git updates. For older ho
 In Plugins → Discover, add this index, then install and enable `dsh-context`. Refresh the index and choose Update when a newer version is available.
 
 ```text
-git+https://github.com/masszhou/dsh-plugin-mono.git
+git+https://github.com/masszhou/dsh-plugin-index.git
 ```
 
 For a `link:` installation, verify the listing first, then uninstall the local copy and install from the index once. The npm package belongs to upstream.
@@ -141,7 +141,7 @@ A six-color stacked bar against the model's full window (the two hatched masks a
 One stacked bar per model request — finer than per-message — so you watch the window grow turn by turn:
 
 - **✨ Step brief** — three plain-language rows under the chart: **User** recalls the message that opened the turn, **In** lists what newly entered (usually the previous tool results), **Response** shows the reply and/or tools called. Click a row to open that exact message in the Context browser.
-- **Event flags** — compaction, pruning, skill injection, subagent creation, agent interaction and model switches, goal and team-task create/complete, todo add/done, user questions, plus the longest step and the biggest context jump, each get their own icon flag on the step they belong to; a dashed pole reaches the baseline, hover for the reading, click to open the step. Overview folds nearby events into one aggregate flag that jumps straight back to its step.
+- **Event flags** — compaction, pruning, skill injection, subagent creation, agent interaction and model switches, goal and team-task create/complete, todo add/done, user questions, computer use, plus the longest step and the biggest context jump, each get their own icon flag on the step they belong to; a dashed pole reaches the baseline, hover for the reading, click to open the step. Overview folds nearby events into one aggregate flag that jumps straight back to its step.
 - **Read it your way** — **Step / Turn** granularity, **Total** (cumulative makeup) or **Delta** (each request's signed change), and sideways scrolling through the whole session. In Delta mode, growth piles up above the baseline and a compaction dives below it:
 
 ![Context Timeline in Delta mode](docs/history-delta.png)
@@ -153,6 +153,10 @@ One stacked bar per model request — finer than per-message — so you watch th
 ### 🧭 Context Browser — open the box of any request
 
 Pick **Live** or any retained step, and browse what that request was assembled from: seven collapsible categories expand into one row per element with its token price, and every element expands again into its **actual content** — the system prompt, each tool's JSON schema, message text, reasoning, tool arguments, and tool outputs. Skill content (the available-skills catalog, `/skill` invocations, and `skill`-tool loads) has its own **Skill Injections** category, so a stealthy skill's context footprint can't hide inside the injected-context and tool-result buckets.
+
+- **Chunked system prompt view** — expand the System Prompt category to read the full prompt in force as a document: every block carries an ordinal badge at its top-right, bodies render as Markdown, and updated blocks show a per-line blame rail on the left (old − and new + lines adjacent, unchanged lines in place). Raw and Markdown share the same rails, and copy matches exactly what you see:
+
+![Chunked system prompt with per-block ordinals and inline line blame](docs/context-browser-system-prompt.png)
 
 - **Who provides each tool** — every tool-schema row carries a best-effort source chip: `tool-*` first-party packages, `dsh-*` capability packages, `mcp:<server>` proxies, or the exact plugin watched live from `tools.register()`. Sort by **size / name**, and filter every category by its own searchable fields:
 
@@ -249,7 +253,7 @@ The Context Insights preset buttons write the pick back as the stored default; e
 
 - **Cache footprint** — the plugin checkpoints only a compact per-session summary (composition, counts, cost/timing, model info) into dsh's projection cache; the heavy per-event details (surface text, request breakdowns, file ops, command programs, spans) are refolded from the durable log when a panel needs them, so the cache stays small even on long sessions. Detail views page the complete request, turn, event, surface-node, archive, file-op, command and span history from the durable log, loading each collection on demand when its card opens.
 - **Estimates vs actuals** — category figures use dsh's own fixed-density heuristic (the same one as its built-in token meter); the pinned timeline details show provider-reported actuals next to them, and the Token card pairs its ≈-estimated composition shares with the provider-exact billed total.
-- **Compatibility** — works on `@deepseek-ai/dsh` from **0.2.0-rc.2** (the `0.2.0` and `0.2.1` lines verified on their rc.2 releases, the `0.2.2` line on its rc.1 release, and the `0.2.3` alpha line on `0.2.3-alpha.3`), the V4 session-log generation, from one shape-driven code path. The per-release matrix and how it is verified: [docs/compatibility.md](docs/compatibility.md).
+- **Compatibility** — works on `@deepseek-ai/dsh` from **0.2.0-rc.2** (the `0.2.0` and `0.2.1` lines verified on their rc.2 releases, the `0.2.2` line on its rc.1 release, and the `0.3.0` line on `0.3.0-rc.2` / `0.3.0-rc.4`), the V4 session-log generation, from one shape-driven code path. The per-release matrix and how it is verified: [docs/compatibility.md](docs/compatibility.md).
 - **I18n** — UI in 简体中文, English, 日本語, Español, Français, Deutsch, Русский, and Português (switching languages needs dsh 0.2.2+; earlier supported lines offer Chinese and English only).
 
 ## Like it?

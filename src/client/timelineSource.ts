@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { ContextTimeline } from '../shared/types'
 import { noteCostPending } from './costRefresh'
-import type { SessionStandardProps } from './services'
-import { projectionOf, timelineOf } from './services'
+import { projectionOf, timelineOf, type SessionStandardProps } from './services'
 import { detailStoreOf, EMPTY_SNAP, type DetailState, type FactPart, type FactWindow } from './detailStore'
+import { zeroUnreportedCacheReads } from './timelineMetric'
 
 export { DetailStore, detailBytesOf, detailStoreOf, resetTimelineDetailStores, EMPTY_SNAP } from './detailStore'
 export type { DetailState, FactPart, FactWindow } from './detailStore'
@@ -23,6 +23,11 @@ const noopSubscribe = (): (() => void) => () => {}
 const noopRetry = (): void => {}
 const noopEnsurePart = (): void => {}
 const noopEnsureHistory = noopEnsurePart
+
+function withZeroedCacheReads(data: ContextTimeline): ContextTimeline {
+  const zeroed = zeroUnreportedCacheReads(data.requests)
+  return zeroed === data.requests ? data : { ...data, requests: zeroed }
+}
 
 export function useTimelineSource(props: SessionStandardProps): TimelineSource {
   const head = projectionOf(props, 'contextTimeline', timelineOf)
@@ -53,9 +58,9 @@ export function useTimelineSource(props: SessionStandardProps): TimelineSource {
     const ensureHistory = store !== null ? store.ensureHistory : noopEnsureHistory
     if (head !== null && !slim) {
       noteCostPending(head.costRead)
-      return { data: head, detailState: 'legacy', retryDetail: noopRetry, ensurePart: noopEnsurePart, ensureHistory: noopEnsureHistory }
+      return { data: withZeroedCacheReads(head), detailState: 'legacy', retryDetail: noopRetry, ensurePart: noopEnsurePart, ensureHistory: noopEnsureHistory }
     }
-    const base = head !== null ? head : detail !== null ? detail.head ?? null : null
+    const base = head ?? detail?.head ?? null
     if (base === null) {
       const failed = store !== null && (snap.failed || detail !== null)
       return { data: null, detailState: failed ? 'failed' : 'loading', retryDetail: retry, ensurePart, ensureHistory }
@@ -73,6 +78,7 @@ export function useTimelineSource(props: SessionStandardProps): TimelineSource {
       nodes: detail.nodes,
       droppedNodes: detail.droppedNodes,
       archive: detail.archive,
+      ...(detail.systemArchive !== undefined ? { systemArchive: detail.systemArchive } : {}),
       ...(detail.surfaceFloor !== undefined ? { surfaceFloor: detail.surfaceFloor } : {}),
       ...(detail.archiveFloor !== undefined ? { archiveFloor: detail.archiveFloor } : {}),
       ...(detail.fileOps !== undefined ? { fileOps: detail.fileOps } : {}),
@@ -82,6 +88,6 @@ export function useTimelineSource(props: SessionStandardProps): TimelineSource {
       ...(detail.commandStats !== undefined ? { commandStats: detail.commandStats } : {}),
       ...(detail.spans !== undefined ? { spans: detail.spans } : {}),
     }
-    return { data, detailState: 'ready', retryDetail: retry, ensurePart, ensureHistory }
+    return { data: withZeroedCacheReads(data), detailState: 'ready', retryDetail: retry, ensurePart, ensureHistory }
   }, [head, slim, store, snap])
 }

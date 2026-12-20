@@ -25,7 +25,7 @@ export interface TimelineOverviewProps {
   mode: 'total' | 'delta'
   hoverCat: string | null
   focusCat?: string | null
-  metric: TimelineMetric
+  metric: TimelineMetric | null
   onSelect: (seq: number | null) => void
   onHover: (seq: number | null) => void
   onHoverTurn: (turn: number | null) => void
@@ -65,7 +65,12 @@ interface RibbonGeometry {
   curveDots: [number, number][]
 }
 
-function ribbonGeometry(requests: RequestRecord[], metricRows: RequestRecord[], delta: boolean, metric: TimelineMetric): RibbonGeometry {
+function ribbonGeometry(
+  requests: RequestRecord[],
+  metricRows: RequestRecord[],
+  delta: boolean,
+  metric: TimelineMetric | null,
+): RibbonGeometry {
   const n = requests.length
   const geo: RibbonGeometry = {
     maxTotal: 1,
@@ -148,24 +153,6 @@ function bandAt(geo: RibbonGeometry, f: number, n: number, y: number): RibbonBan
   return null
 }
 
-function wideQuartiles(groups: { count: number }[]): number[] {
-  const total = groups.reduce((s, g) => s + g.count, 0)
-  const picks: number[] = []
-  for (const q of FLAG_FRACS) {
-    let acc = 0
-    let pick = groups.length - 1
-    for (let g = 0; g + 1 < groups.length; g++) {
-      acc += groups[g].count
-      if (acc > q * total) {
-        pick = g
-        break
-      }
-    }
-    if (!picks.includes(pick)) picks.push(pick)
-  }
-  return picks
-}
-
 export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProps) => ReactElement | null {
   const fmtSigned = (v: number): string => (v > 0 ? '+' : '') + kit.fmt(v)
 
@@ -230,7 +217,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
     const zoomStyle = zoomed ? { width: `${Math.round(zoom * 1000) / 10}%` } : undefined
     const contentWidth = zoom * paneWidth
     const maxZoom = maxZoomOf(paneWidth, u)
-    const viewRef = useRef({ u, w: paneWidth })
+    const viewRef = useRef({ u, w: paneWidth, sl: 0 })
     const resetPendingRef = useRef(false)
     useLayoutEffect(() => {
       resetPendingRef.current = zoomRef.current > ZOOM_FIT
@@ -248,7 +235,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
     }, [maxZoom, zoom])
     useLayoutEffect(() => {
       const prev = viewRef.current
-      viewRef.current = { u, w: paneWidth }
+      viewRef.current = { u, w: paneWidth, sl: prev.sl }
       const scroller = scrollRef.current
       /* v8 ignore next 1 */
       if (scroller === null) return
@@ -256,10 +243,11 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
       if (zoomRef.current <= ZOOM_FIT) return
       const zoomNow = Math.min(zoomRef.current, maxZoom)
       const max = Math.max(0, zoomNow * paneWidth - paneWidth)
-      const atEnd = scroller.scrollLeft >= Math.max(0, zoomRef.current * prev.w - prev.w) - 2
+      const atEnd = prev.sl >= Math.max(0, zoomRef.current * prev.w - prev.w) - 2
       scroller.scrollLeft = atEnd
         ? max
-        : Math.min(max, scroller.scrollLeft * (prev.u / u) * (zoomNow / zoomRef.current) * (paneWidth / Math.max(1, prev.w)))
+        : Math.min(max, prev.sl * (prev.u / u) * (zoomNow / zoomRef.current) * (paneWidth / Math.max(1, prev.w)))
+      viewRef.current.sl = scroller.scrollLeft
     }, [u, paneWidth, maxZoom])
     useLayoutEffect(() => {
       zoomRef.current = zoom
@@ -271,6 +259,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
       scroller.scrollLeft = anchor !== null
         ? anchoredScrollLeft(anchor, contentWidth, paneWidth)
         : Math.min(scroller.scrollLeft, Math.max(0, contentWidth - paneWidth))
+      viewRef.current.sl = scroller.scrollLeft
     }, [zoom, contentWidth, paneWidth])
     useLayoutEffect(() => {
       const row = rowRef.current
@@ -284,6 +273,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
         e.preventDefault()
         if (e.shiftKey) {
           panByWheel(scroller, e, contentWidth - paneWidth)
+          viewRef.current.sl = scroller.scrollLeft
           syncTip()
           return
         }
@@ -327,10 +317,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
     }
     const flagRecords = [...new Set(FLAG_FRACS.map(q => Math.round(q * (n - 1))))].filter(idx => idx > 0)
     const flagLabel = (idx: number): number => (props.granularity === 'step' ? idx + 1 : requests[idx].turn ?? 0)
-    const flagGroups = wideQuartiles(groups)
     const turnLabelFits = (gi: number): boolean => {
-      if (flagGroups.includes(gi)) return true
-      if (!zoomed) return false
       const grp = groups[gi]
       return grp.count / n * contentWidth >= String(grp.turn).length * TURN_LABEL_CHAR_PX + TURN_LABEL_PAD_PX
     }
@@ -399,6 +386,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
       const x = index / u * content
       if (x < scroller.scrollLeft + 8 || x > scroller.scrollLeft + paneWidth - 8) {
         scroller.scrollLeft = Math.max(0, Math.min(x - paneWidth / 2, content - paneWidth))
+        viewRef.current.sl = scroller.scrollLeft
       }
     }
     const moveCursor = (index: number, reveal = true): void => {
@@ -490,9 +478,12 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
         </div>
         <div className="lc-chart-wrap" ref={wrapRef}>
           <div
-            className={'lc-chart-scroll lc-chart-fit' + (props.activeTurn !== null ? ' lc-chart-dim' : '')}
+            className={`lc-chart-scroll lc-chart-fit${props.activeTurn !== null ? ' lc-chart-dim' : ''}`}
             ref={scrollRef}
-            onScroll={syncTip}
+            onScroll={(e) => {
+              if (e.currentTarget.clientWidth === viewRef.current.w) viewRef.current.sl = e.currentTarget.scrollLeft
+              syncTip()
+            }}
           >
             <div
               className="lc-chart lc-chart-milestones"
@@ -516,7 +507,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
               {geo.bands.length > 0 || geo.curveRuns.length > 0 || geo.curveDots.length > 0 ? (
                 <svg
                   key={riseKeyOf(props.granularity, props.mode, focus)}
-                  className={'lc-duration lc-fit-svg' + RISE_CLASS}
+                  className={`lc-duration lc-fit-svg${RISE_CLASS}`}
                   viewBox={`0 0 ${u} ${CHART_H}`}
                   preserveAspectRatio="none"
                   aria-hidden="true"
@@ -571,7 +562,7 @@ export function makeTimelineOverview(kit: ViewKit): (props: TimelineOverviewProp
                 return (
                   <span
                     key={`turn-${gi}`}
-                    className={'lc-turn' + (on ? ' lc-turn-on' : '')}
+                    className={`lc-turn${on ? ' lc-turn-on' : ''}`}
                     style={{ flexGrow: grp.count, flexBasis: 0, background: TURN_FILLS[gi % TURN_FILLS.length] }}
                     title={`T${grp.turn}`}
                     role="button"

@@ -19,10 +19,24 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 
 export type Category = 'user' | 'inject' | 'skill' | 'assistant' | 'tool'
 
+export interface SystemPromptSection {
+  name: string
+  order?: number
+  state: 'active' | 'retired'
+  contentIndex?: number
+  noticeIndex?: number[]
+}
+
 export interface SystemPromptNode {
   seq: number
   time: number
   tokens: number
+  position?: number
+  gone?: number
+  sections?: SystemPromptSection[]
+  reset?: boolean
+  complete?: boolean
+  rebuilt?: boolean
 }
 
 export interface TimelineCounts {
@@ -63,6 +77,14 @@ export interface ActivityDay {
 export interface ContextActivity {
   days: Record<string, ActivityDay>
 }
+
+export const TOKEN_PART_KEYS = [
+  'system', 'tools', 'user', 'inject', 'skill', 'toolCalls', 'thinking', 'answers', 'unattributed',
+] as const
+
+export type TokenPartKey = (typeof TOKEN_PART_KEYS)[number]
+
+export type TokenPartTotals = Partial<Record<TokenPartKey, number>>
 
 export interface SkillInfo {
   name: string
@@ -162,6 +184,8 @@ export type DefaultGranularity = 'step' | 'turn'
 
 export type DefaultTimelineMode = 'total' | 'delta'
 
+export type DefaultTimelineMetric = 'duration' | 'tps' | 'cache' | 'none'
+
 export type DefaultDeltaBase = 'step' | 'turn'
 
 export type DefaultFileSort = 'count' | 'lines' | 'latest' | 'path' | 'name'
@@ -170,18 +194,23 @@ export type DefaultToolSort = 'size' | 'count' | 'name'
 
 export type DefaultPlacement = 'all' | 'tab' | 'sidebar' | 'hide'
 
-export type InsightsEntry = 'show' | 'hide'
+export type ShowHide = 'show' | 'hide'
+
+export type InsightsEntry = ShowHide
 
 export type OverviewAutoSteps = 'off' | '100' | '200' | '300'
 
 export type DefaultOverviewRange = 'today' | '7d' | '30d'
 
-export type FleetTab = 'show' | 'hide'
+export type FleetTab = ShowHide
+
+export type SessionPanelCard = ShowHide
 
 export interface PluginSettings {
   defaultPlacement: DefaultPlacement
   defaultGranularity: DefaultGranularity
   defaultTimelineMode: DefaultTimelineMode
+  defaultTimelineMetric: DefaultTimelineMetric
   defaultDeltaBase: DefaultDeltaBase
   defaultToolSort: DefaultToolSort
   defaultFileSort: DefaultFileSort
@@ -189,6 +218,7 @@ export interface PluginSettings {
   overviewAutoSteps: OverviewAutoSteps
   defaultOverviewRange: DefaultOverviewRange
   fleetTab: FleetTab
+  sessionPanelCard: SessionPanelCard
   promptPrefix: string
   promptSuffix: string
 }
@@ -234,6 +264,7 @@ export interface Snapshot extends SurfaceNodeWindow {
   toolCalls?: number
   toolTally?: Record<string, number>
   programTally?: Record<string, number>
+  skillNames?: string[]
   humanInputs?: number
   answers?: number
   lastUser?: string
@@ -244,7 +275,10 @@ export interface Snapshot extends SurfaceNodeWindow {
   events: ContextEventRecord[]
   cost?: SessionCostUsage
   timing?: TimingTotals
+  timingDays?: Record<string, TimingDay>
+  tokenDays?: Record<string, TokenPartTotals>
   systems?: SystemPromptNode[]
+  systemArchive?: SystemPromptNode[]
   fileOps?: FileOpRecord[]
   fileOpsFloor?: number
   commands?: CommandRecord[]
@@ -270,6 +304,7 @@ export interface CostPriceFace {
   via: string
   confidence: CostConfidence
   canonical?: string
+  deepseekPeak?: true
 }
 
 export interface CostPriceMiss {
@@ -291,12 +326,18 @@ export interface ContextTimelineDetail extends SurfaceNodeWindow {
   head?: ContextTimeline
   requests: RequestRecord[]
   events: ContextEventRecord[]
+  systemArchive?: SystemPromptNode[]
   fileOps?: FileOpRecord[]
   fileOpsFloor?: number
   commands?: CommandRecord[]
   commandsFloor?: number
   commandStats?: CommandStats
   spans?: TimingSpan[]
+}
+
+export interface RecentFacts {
+  requests: RequestRecord[]
+  events: ContextEventRecord[]
 }
 
 export type CommandStatus = 'running' | 'completed' | 'failed' | 'killed'
@@ -404,25 +445,26 @@ export interface ToolTimingTotals {
   ms: number
 }
 
-export interface TimingTotals {
+export const TIMING_OPTIONAL_KEYS = [
+  'reasoningMs', 'reasoningBlocks', 'textMs', 'textBlocks', 'toolArgMs', 'toolArgBlocks', 'speedTokens', 'speedMs', 'idleMs',
+] as const
+
+export type TimingOptionalKey = (typeof TIMING_OPTIONAL_KEYS)[number]
+
+type TimingOptionalFigures = { [K in TimingOptionalKey]?: number }
+
+export type TimingTotals = TimingOptionalFigures & {
   wallMs: number
   ttftMs: number
   genMs: number
-  reasoningMs?: number
-  reasoningBlocks?: number
-  textMs?: number
-  textBlocks?: number
-  toolArgMs?: number
-  toolArgBlocks?: number
-  speedTokens?: number
-  speedMs?: number
   calls: number
   toolsMs: number
   toolBusyMs?: number
-  idleMs?: number
   toolCalls: number
   tools: Record<string, ToolTimingTotals>
 }
+
+export type TimingDay = Omit<TimingTotals, 'tools' | 'toolBusyMs'> & { toolBusyMs: number }
 
 export interface CostModelUsage {
   peak?: CostBucketTotals
@@ -484,7 +526,7 @@ export interface ContextEventRecord {
   time: number
   kind: 'compaction' | 'prune' | 'inject' | 'model' | 'mode' | 'agent'
     | 'goal-create' | 'goal-complete' | 'todo-add' | 'todo-done' | 'ask'
-    | 'team-task-create' | 'team-task-complete'
+    | 'team-task-create' | 'team-task-complete' | 'cua'
   form?: string
   tokens?: number
   grossTokens?: number
@@ -523,6 +565,7 @@ export interface ContextHeaders {
 
 export interface HeaderEpochContent {
   system?: string
+  systemBlocks?: Array<{ text: string }>
   tools: Array<{
     name: string
     description?: string
@@ -591,7 +634,14 @@ export interface OverviewTimingWindow {
   calls: number
   toolCalls: number
   toolsMs: number
-  wallMs: number
+  activeMs: number
+}
+
+export interface OverviewSeriesBucket {
+  from: string
+  to: string
+  tokens: number
+  costUsd: number | null
 }
 
 export interface OverviewResolvedWindow {
@@ -615,6 +665,7 @@ export interface OverviewSummary {
   tokenParts: OverviewPartTotal[] | null
   timing: TimingTotals | null
   windowTiming: OverviewTimingWindow
+  series: OverviewSeriesBucket[]
   window?: OverviewResolvedWindow
   coverage: BackfillCoverage
 }
@@ -694,6 +745,7 @@ export interface OverviewDaysValue {
   revision: string
   pricingReady: boolean
   days: OverviewDay[]
+  today: string | null
 }
 
 export interface OverviewPageValue {

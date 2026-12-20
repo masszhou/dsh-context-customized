@@ -1,5 +1,6 @@
 import z from '@deepseek-ai/schemastery'
 import type { PluginSettings } from '../shared/types'
+import { RECENT_STEP_ROWS } from '../shared/panel'
 
 export const DEFAULT_BOUNDS = {
   maxRequestSteps: 1500,
@@ -20,6 +21,25 @@ export type FoldBounds = typeof DEFAULT_BOUNDS & {
 export type Config = Partial<FoldBounds> & Partial<PluginSettings>
 
 export const HISTORY_LIMIT = Number.MAX_SAFE_INTEGER
+
+export { RECENT_STEP_ROWS }
+
+export const RECENT_EVENT_ROWS = 2_048
+
+export const RECENT_SHADOW_BYTES = 8 * 1024 * 1024
+
+export const RECENT_SPAN_ROWS = 64
+
+export function recentBounds(bounds: FoldBounds): FoldBounds {
+  return {
+    ...bounds,
+    maxRequestSteps: Math.min(bounds.maxRequestSteps, RECENT_STEP_ROWS),
+    maxEvents: Math.max(bounds.maxEvents, RECENT_EVENT_ROWS),
+    maxFileOps: Math.min(bounds.maxFileOps, 1),
+    maxCommands: Math.min(bounds.maxCommands, 1),
+    maxSpans: Math.min(bounds.maxSpans, RECENT_SPAN_ROWS),
+  }
+}
 
 export function historyBounds(bounds: FoldBounds): FoldBounds {
   return {
@@ -56,6 +76,7 @@ export const Config = z.object({
   defaultPlacement: volatileField(z.union(['all', 'tab', 'sidebar', 'hide']).default('all').loose()),
   defaultGranularity: volatileField(z.union(['step', 'turn']).default('step').loose()),
   defaultTimelineMode: volatileField(z.union(['total', 'delta']).default('total').loose()),
+  defaultTimelineMetric: volatileField(z.union(['duration', 'tps', 'cache', 'none']).default('duration').loose()),
   defaultDeltaBase: volatileField(z.union(['step', 'turn']).default('step').loose()),
   defaultToolSort: volatileField(z.union(['size', 'count', 'name']).default('count').loose()),
   defaultFileSort: volatileField(z.union(['count', 'lines', 'latest', 'path', 'name']).default('lines').loose()),
@@ -63,6 +84,7 @@ export const Config = z.object({
   overviewAutoSteps: volatileField(z.union(['100', '200', '300', 'off']).default('100').loose()),
   defaultOverviewRange: volatileField(z.union(['today', '7d', '30d']).default('30d').loose()),
   fleetTab: volatileField(z.union(['show', 'hide']).default('show').loose()),
+  sessionPanelCard: volatileField(z.union(['show', 'hide']).default('show').loose()),
   promptPrefix: volatileField(z.string().default('').loose()),
   promptSuffix: volatileField(z.string().default('').loose()),
 })

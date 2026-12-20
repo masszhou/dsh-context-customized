@@ -98,8 +98,7 @@ describe('client entry: conversation.view slot', () => {
     assert.equal(contextTab.registration.order, 20)
     assert.equal(contextTab.registration.locale, 'dsh-context')
     assert.equal(contextTab.registration.label?.(), 'Context')
-    const contextEl = contextTab.component({ sessionId: 's1', useProjection: () => undefined }) as ReactElement
-    assert.equal(typeof contextEl.type, 'function')
+    const contextEl = contextTab.component({ sessionId: 's1', useProjection: () => {} }) as ReactElement
     assert.equal((contextEl.type as { name: string }).name, 'ContextView')
 
     assert.equal(fleetTab.registration.name, 'conversation.view')
@@ -107,8 +106,7 @@ describe('client entry: conversation.view slot', () => {
     assert.equal(fleetTab.registration.order, 30)
     assert.equal(fleetTab.registration.locale, 'dsh-context')
     assert.equal(fleetTab.registration.label?.(), 'Fleet')
-    const fleetEl = fleetTab.component({ sessionId: 's1', useProjection: () => undefined }) as ReactElement
-    assert.equal(typeof fleetEl.type, 'function')
+    const fleetEl = fleetTab.component({ sessionId: 's1', useProjection: () => {} }) as ReactElement
     assert.equal((fleetEl.type as { name: string }).name, 'FleetView')
 
     const zh = new TestClientCtx({ locale: 'zh' })
@@ -134,6 +132,67 @@ describe('client entry: assistant-actions seat', () => {
 
     assert.equal(typeof component, 'function')
     assert.equal(typeof component({ messageId: 'm1' }), 'object')
+    ctx.dispose()
+  })
+})
+
+describe('client entry: Session panel section', () => {
+  test('registers the Context section after Environment with a locale-following title', () => {
+    const ctx = new TestClientCtx()
+    applyTo(ctx)
+    const entries = ctx.slots.of('conversation.session.panel.section')
+    assert.equal(entries.length, 1)
+    const { registration, component } = entries[0]
+    assert.equal(registration.name, 'conversation.session.panel.section')
+    assert.equal(registration.id, 'dsh-context')
+    assert.equal(registration.order, 10, 'directly below the built-in Environment section')
+    assert.equal(registration.locale, 'dsh-context')
+    assert.equal(registration.label?.(), 'Context')
+    const el = component({ sessionId: 's1', useProjection: () => {} }) as ReactElement
+    assert.equal(typeof el.type, 'function')
+    const noSession = component({}) as ReactElement
+    assert.equal(typeof noSession.type, 'function')
+    ctx.dispose()
+    assert.deepEqual(ctx.slots.of('conversation.session.panel.section'), [])
+
+    const zh = new TestClientCtx({ locale: 'zh' })
+    applyTo(zh)
+    assert.equal(zh.slots.of('conversation.session.panel.section')[0].registration.label?.(), '上下文')
+    zh.dispose()
+  })
+
+  test('a missing, malformed, or throwing section seat never unmounts the rest of the plugin', () => {
+    const slot = 'conversation.session.panel.section'
+    const throwing = new TestClientCtx()
+    const original = throwing.slots.inject.bind(throwing.slots)
+    vi.spyOn(throwing.slots, 'inject').mockImplementation((name, callback) => {
+      if (name === slot) throw new Error('no such slot')
+      return original(name, callback)
+    })
+    assert.doesNotThrow(() => { applyTo(throwing) })
+    assert.equal(throwing.slots.of('conversation.view').length, 2)
+    assert.deepEqual(throwing.slots.of(slot), [])
+    throwing.dispose()
+
+    const malformed = new TestClientCtx()
+    vi.spyOn(malformed.slots, 'inject').mockImplementation((name, callback) =>
+      (name === slot ? undefined : callback()))
+    assert.doesNotThrow(() => { applyTo(malformed) })
+    assert.equal(malformed.slots.of('conversation.view').length, 2)
+    malformed.dispose()
+  })
+
+  test('a rejected section registration is swallowed before it reaches the declaring panel', () => {
+    const slot = 'conversation.session.panel.section'
+    const ctx = new TestClientCtx()
+    const original = ctx.slots.register.bind(ctx.slots)
+    vi.spyOn(ctx.slots, 'register').mockImplementation((registration, component) => {
+      if (registration.name === slot) throw new Error('occupied')
+      return original(registration, component)
+    })
+    assert.doesNotThrow(() => { applyTo(ctx) })
+    assert.deepEqual(ctx.slots.of(slot), [])
+    assert.equal(ctx.slots.of('conversation.view').length, 2)
     ctx.dispose()
   })
 })
@@ -195,7 +254,6 @@ describe('client entry: conversation.input.overlay slot', () => {
       sessionId: 'sess-1',
       useContextModal: (sel: (open: boolean) => boolean) => sel(modalStoreOf('sess-1').getSnapshot()),
     }) as ReactElement
-    assert.equal(typeof el.type, 'function')
     assert.equal((el.type as { name: string }).name, 'ContextModal')
     ctx.dispose()
   })
@@ -336,7 +394,7 @@ describe('client entry: placement gating', () => {
 
   test('a registry that hands back no disposer unwinds the tab mount without a throw', () => {
     const ctx = new TestClientCtx()
-    ;(ctx.slots as unknown as { register: () => unknown }).register = () => undefined
+    ;(ctx.slots as unknown as { register: () => unknown }).register = () => {}
     applyTo(ctx)
     ctx.dispose()
     assert.deepEqual(ctx.slots.of('conversation.view'), [])
@@ -402,6 +460,23 @@ describe('client entry: placement gating', () => {
     scope.emit({ status: 'ready', value: { fleetTab: 'hide' }, writable: true })
     assert.deepEqual(ctx.slots.of('conversation.view').map(e => e.registration.id), ['context'], 'the Fleet tab alone is withdrawn')
     ctx.dispose()
+  })
+
+  test("the persisted 'sessionPanelCard: hide' withholds the Session panel section, and live flips mount and withdraw it", () => {
+    const slot = 'conversation.session.panel.section'
+    const scope = scopeWith({ status: 'ready', value: { sessionPanelCard: 'hide' }, writable: true })
+    const ctx = new TestClientCtx({ services: { configForms: formsServing(scope) } })
+    applyTo(ctx)
+    assert.deepEqual(ctx.slots.of(slot), [], 'the hidden card seats no section')
+    assert.deepEqual(ctx.slots.of('conversation.view').map(e => e.registration.id), ['context', 'fleet'], 'the views are untouched')
+
+    scope.emit({ status: 'ready', value: { sessionPanelCard: 'show' }, writable: true })
+    assert.equal(ctx.slots.of(slot).length, 1, 'showing seats the section')
+
+    scope.emit({ status: 'ready', value: { sessionPanelCard: 'hide' }, writable: true })
+    assert.deepEqual(ctx.slots.of(slot), [], 'hiding withdraws it again')
+    ctx.dispose()
+    assert.deepEqual(ctx.slots.of(slot), [])
   })
 
 })

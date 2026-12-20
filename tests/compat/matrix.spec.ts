@@ -13,27 +13,20 @@ describe('compat matrix — the per-baseline fold vocabularies', () => {
   test('every event family the fold switches on is declared by the baselines', () => {
     const folded = staging.foldEventTypesFromSource()
     const declared = new Set(BASELINES.flatMap(b => b.foldEventTypes))
-    assert.deepEqual(
-      folded.filter(type => !declared.has(type)),
-      [],
-      'a fold case no baseline declares',
-    )
+    assert.deepEqual(folded.filter(type => !declared.has(type)), [], 'a fold case no baseline declares')
   })
 })
 
 describe.skipIf(staging.artifactsMissing())('compat matrix — bundle requires vs the declared module tables', () => {
   test.each(BASELINES)('$id: the declared table answers every bundle require', (baseline) => {
-    assert.deepEqual(
-      staging.bundleRequires().filter(spec => !baseline.client.platformModules.includes(spec)),
-      [],
-    )
+    assert.deepEqual(staging.bundleRequires().filter(spec => !baseline.client.platformModules.includes(spec)), [])
   })
 })
 
 describe.skipIf(reasons.length > 0)('compat matrix — real dsh sources per baseline', () => {
   beforeAll(() => {
     staging.primeBaselines(BASELINES)
-  })
+  }, 60_000)
 
   describe.each(BASELINES)('$id (tag $tag, cordis $cordis)', (baseline) => {
     let report: staging.DriverReport
@@ -47,6 +40,10 @@ describe.skipIf(reasons.length > 0)('compat matrix — real dsh sources per base
 
     test('host: checkpoint rows pass the tag\'s lossless-JSON cache-write gate', () => {
       assert.equal(report.gateOk, true)
+    })
+
+    test('host: the cached-row cold read of this generation replays to the live values', () => {
+      assert.equal(report.viewCheckpointOk, true)
     })
 
     test('host: cold restore refolds to the live snapshot', () => {
@@ -72,28 +69,31 @@ describe.skipIf(reasons.length > 0)('compat matrix — real dsh sources per base
     })
 
     test('host: a poisoned upstream unit starves downstream units and throws the whole snapshot (dsh containment gap)', () => {
-      assert.ok(report.poisonedEscapedDrive >= 1)
+      if (baseline.driver === 'legacy') assert.ok(report.poisonedEscapedDrive >= 1)
+      else assert.equal(report.poisonedEscapedDrive, 0, 'the store contains the poisoned session/event listener')
       assert.equal(report.poisonedStarves, true)
       assert.equal(report.poisonedSnapshotThrows, true)
     })
 
     test('settings: the retired register face stays gone (the plugin never calls it)', async () => {
-      assert.equal(
-        await staging.dshHasString(baseline.tag, 'register(', baseline.settings.serviceFile),
-        baseline.settings.register,
-        'the settings service register face',
-      )
+      assert.equal(await staging.dshHasString(baseline.tag, 'register(', baseline.settings.serviceFile), baseline.settings.register, 'the settings service register face')
     })
 
-    test('host: the sliced cold fold faces exist (else the backfill falls back to whole-log blocks)', async () => {
+    test('host: the cold-fold faces of this generation exist', async () => {
       const fold = baseline.backfillFold
-      const needles = [
-        [fold.registryFile, '  restore('],
-        [fold.registryFile, '  hydrate('],
-        [fold.storeFile, '  prepare('],
-        [fold.cacheFile, '  async write('],
-        [fold.cacheFile, '  coldSnapshot('],
-      ] as const
+      const needles = fold.sliced === 'viewCheckpoint'
+        ? [
+          [fold.registryFile, '  restore('],
+          [fold.registryFile, '  viewCheckpoint('],
+          [fold.cacheFile, '  cachedSnapshot('],
+          [fold.cacheFile, '  coldSnapshot('],
+        ]
+        : [
+          [fold.registryFile, '  getProjections('],
+          [fold.registryFile, '  getProjectionsFromCache('],
+          [fold.cacheFile, '  checkpointRowsForHeader('],
+          [fold.cacheFile, '  async write('],
+        ]
       const hits = await Promise.all(needles.map(([file, needle]) =>
         staging.dshHasString(baseline.tag, needle, file),
       ))
@@ -116,19 +116,12 @@ describe.skipIf(reasons.length > 0)('compat matrix — real dsh sources per base
         )),
         staging.dshHasString(baseline.tag, `'${settings.transport}'`, settings.transportFile),
       ])
-      assert.equal(
-        cardSlot.some(present => present),
-        true,
-        `the card slot "${settings.cardSlot}" is declared on this generation`,
-      )
+      assert.equal(cardSlot.some(present => present), true, `the card slot "${settings.cardSlot}" is declared on this generation`)
       assert.equal(transport, settings.transportPresent, `the settings transport "${settings.transport}"`)
     })
 
     test('client: the app frame carries the inline sidebar-leading grid track (modal dock seam, dockMeasure.ts)', async () => {
-      assert.equal(
-        await staging.dshHasString(baseline.tag, 'px minmax(', 'packages/client/ui-layout/src/client/AppFrame.tsx'),
-        true,
-      )
+      assert.equal(await staging.dshHasString(baseline.tag, 'px minmax(', 'packages/client/ui-layout/src/client/AppFrame.tsx'), true)
     })
 
     test('client: finalized-nodes seat (useChat ChatSnapshot)', async () => {
@@ -232,11 +225,7 @@ describe.skipIf(reasons.length > 0)('compat matrix — real dsh sources per base
 
     test('client: the slot-ledger read of the second-mount guard (dsh-context#137)', async () => {
       const ledger = baseline.client.ledger
-      assert.equal(
-        await staging.dshHasString(baseline.tag, ledger.needle, ledger.file),
-        true,
-        'the raw SlotCore.entries view',
-      )
+      assert.equal(await staging.dshHasString(baseline.tag, ledger.needle, ledger.file), true, 'the raw SlotCore.entries view')
     })
 
     test('client: MarkdownText chrome prop', async () => {

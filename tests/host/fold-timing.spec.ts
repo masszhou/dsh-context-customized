@@ -18,7 +18,7 @@ function step(seq: number, startMs: number, lmMs: number, opts: { tokenMs?: numb
     ? undefined
     : [chunkRec(startMs + opts.tokenMs, { type: 'text-delta', text: 'x' })]
   events.push(
-    assistantMessage(seq + 1, { time: startMs + lmMs, usage: opts.usage as never, stream }),
+    assistantMessage(seq + 1, { time: startMs + lmMs, usage: opts.usage, stream }),
     { type: 'step/end', seq: seq + 2, time: startMs + lmMs + 4000 },
   )
   return events
@@ -27,9 +27,7 @@ function step(seq: number, startMs: number, lmMs: number, opts: { tokenMs?: numb
 describe('timing — step lifecycle', () => {
   test('a step prices its TTFT, generation, and wall time, then disarms the slot', () => {
     const { state } = driveTimeline(step(1, 10_000, 2_000, { tokenMs: 600 }))
-    assert.deepEqual(state.timing, {
-      wallMs: 6_000, ttftMs: 600, genMs: 1_400, calls: 1, toolsMs: 0, toolBusyMs: 0, toolCalls: 0, tools: {},
-    })
+    assert.deepEqual(state.timing, { wallMs: 6_000, ttftMs: 600, genMs: 1_400, calls: 1, toolsMs: 0, toolBusyMs: 0, toolCalls: 0, tools: {} })
     assert.equal(state.stepStart, undefined, 'step/end consumes the pending slot')
   })
 
@@ -122,10 +120,7 @@ describe('timing — tool call durations', () => {
       call(4, 'c2', 5_000),
       toolResult(5, { callId: 'c2', content: text('ok'), time: 9_000 }),
     ])
-    assert.deepEqual(drive.states[2].timing, {
-      wallMs: 0, ttftMs: 0, genMs: 0, calls: 0, toolsMs: 3_500, toolBusyMs: 0, toolCalls: 1,
-      tools: { bash: { calls: 1, ms: 3_500 } },
-    })
+    assert.deepEqual(drive.states[2].timing, { wallMs: 0, ttftMs: 0, genMs: 0, calls: 0, toolsMs: 3_500, toolBusyMs: 0, toolCalls: 1, tools: { bash: { calls: 1, ms: 3_500 } } })
     assert.equal(drive.state.timing?.toolsMs, 3_500 + 4_000)
     assert.deepEqual(drive.state.timing?.tools, { bash: { calls: 2, ms: 7_500 } })
   })
@@ -176,8 +171,8 @@ describe('timing — tool call durations', () => {
     const events: TimelineEvent[] = []
     let seq = 1
     for (let i = 0; i < 17; i++) {
-      events.push({ type: 'tool/call', seq: seq++, time: i * 1_000, data: { callId: 'c' + i, name: 't' + i, arguments: '{}' } })
-      events.push(toolResult(seq++, { callId: 'c' + i, content: text('ok'), time: i * 1_000 + (i === 0 ? 100 : 5_000) }))
+      events.push({ type: 'tool/call', seq: seq++, time: i * 1_000, data: { callId: `c${i}`, name: `t${i}`, arguments: '{}' } })
+      events.push(toolResult(seq++, { callId: `c${i}`, content: text('ok'), time: i * 1_000 + (i === 0 ? 100 : 5_000) }))
     }
     const { state } = driveTimeline(events)
     assert.equal(Object.keys(state.timing?.tools ?? {}).length, 16)
@@ -198,10 +193,7 @@ describe('timing — PTC sub-dispatches', () => {
       codeDispatch(3, { rootCallId: 'rc1', subCallId: 'rc1:ptc:1', name: 'read', arguments: { file_path: 'a.ts' }, content: text('a'), time: 5_000 }),
       toolResult(4, { callId: 'rc1', content: text('done'), time: 9_000 }),
     ])
-    assert.deepEqual(state.timing, {
-      wallMs: 0, ttftMs: 0, genMs: 0, calls: 0, toolsMs: 3_000, toolBusyMs: 0, toolCalls: 1,
-      tools: { read: { calls: 1, ms: 3_000 } },
-    })
+    assert.deepEqual(state.timing, { wallMs: 0, ttftMs: 0, genMs: 0, calls: 0, toolsMs: 3_000, toolBusyMs: 0, toolCalls: 1, tools: { read: { calls: 1, ms: 3_000 } } })
     assert.deepEqual(state.toolTally, { read: 1, run_code: 1 }, 'the envelope stays the transport row')
     assert.equal(state.pendingCodeStarts, undefined, 'the settle consumed its start')
   })
@@ -253,13 +245,7 @@ describe('timing — PTC sub-dispatches', () => {
   test('dispatched starts stay bounded when the program never settles them', () => {
     const events: TimelineEvent[] = [runCode(1, 0)]
     for (let i = 0; i < 210; i++) {
-      events.push(codeDispatchStart(10 + i, {
-        rootCallId: 'rc1',
-        subCallId: `rc1:ptc:${i}`,
-        name: 'read',
-        arguments: {},
-        time: 10 + i,
-      }))
+      events.push(codeDispatchStart(10 + i, { rootCallId: 'rc1', subCallId: `rc1:ptc:${i}`, name: 'read', arguments: {}, time: 10 + i }))
     }
     const { state } = driveTimeline(events)
     assert.equal(Object.keys(state.pendingCodeStarts ?? {}).length, 200)
@@ -279,12 +265,7 @@ describe('timing — PTC sub-dispatches', () => {
       assertStable(state, event, def)
     }
     const fresh = driveTimeline([])
-    assertStable(fresh.state, {
-      type: 'tool/ptc-dispatch-start',
-      seq: 1,
-      time: Number.NaN,
-      data: { rootCallId: 'rc1', subCallId: 's', name: 'read', arguments: {} },
-    }, fresh.def)
+    assertStable(fresh.state, { type: 'tool/ptc-dispatch-start', seq: 1, time: Number.NaN, data: { rootCallId: 'rc1', subCallId: 's', name: 'read', arguments: {} } }, fresh.def)
     const buffered = fresh.def.apply(fresh.state, {
       type: 'tool/ptc-dispatch-start',
       seq: 1,
@@ -326,10 +307,7 @@ describe('timing — the generation split (reasoning / text / tool args)', () =>
     assert.equal(state.timing?.reasoningMs, 490, 'reasoning owns 210→700')
     assert.equal(state.timing?.textMs, 500, 'text owns 700→1200')
     assert.equal(state.timing?.toolArgMs, 800, 'tool args own 1200→message')
-    assert.equal(
-      (state.timing?.reasoningMs ?? 0) + (state.timing?.textMs ?? 0) + (state.timing?.toolArgMs ?? 0),
-      state.timing?.genMs,
-    )
+    assert.equal((state.timing?.reasoningMs ?? 0) + (state.timing?.textMs ?? 0) + (state.timing?.toolArgMs ?? 0), state.timing?.genMs)
     assert.equal(state.timing?.reasoningBlocks, 1)
     assert.equal(state.timing?.textBlocks, 1)
     assert.equal(state.timing?.toolArgBlocks, 1)
@@ -347,10 +325,7 @@ describe('timing — the generation split (reasoning / text / tool args)', () =>
         ],
       }),
     ])
-    assert.deepEqual(
-      [state.timing?.reasoningMs, state.timing?.reasoningBlocks, state.timing?.textMs, state.timing?.textBlocks],
-      [undefined, undefined, 800, 1],
-    )
+    assert.deepEqual([state.timing?.reasoningMs, state.timing?.reasoningBlocks, state.timing?.textMs, state.timing?.textBlocks], [undefined, undefined, 800, 1])
   })
 
   test('an unstamped call carries no split (its model time is unattributed wholesale)', () => {
@@ -364,10 +339,7 @@ describe('timing — the generation split (reasoning / text / tool args)', () =>
         ],
       }),
     ])
-    assert.deepEqual(
-      [state.timing?.genMs, state.timing?.reasoningMs, state.timing?.textMs, state.timing?.reasoningBlocks, state.timing?.textBlocks],
-      [0, undefined, undefined, undefined, undefined],
-    )
+    assert.deepEqual([state.timing?.genMs, state.timing?.reasoningMs, state.timing?.textMs, state.timing?.reasoningBlocks, state.timing?.textBlocks], [0, undefined, undefined, undefined, undefined])
   })
 
   test('a marker that opens nothing closes the open block — unknown kind, or a hostile time', () => {
@@ -408,15 +380,9 @@ describe('timing — the generation split (reasoning / text / tool args)', () =>
   test('a stream with no block marker contributes no split (the card keeps the un-split shape)', () => {
     const { state } = driveTimeline([
       stepStart(1, { time: 0 }),
-      assistantMessage(2, {
-        time: 1_000,
-        stream: [{ type: 'text-chunks', time0: 100, index: 0, dt: [], texts: ['hi'] }],
-      }),
+      assistantMessage(2, { time: 1_000, stream: [{ type: 'text-chunks', time0: 100, index: 0, dt: [], texts: ['hi'] }] }),
     ])
-    assert.deepEqual(
-      [state.timing?.genMs, state.timing?.reasoningMs, state.timing?.textMs, state.timing?.toolArgMs, state.timing?.textBlocks],
-      [900, undefined, undefined, undefined, undefined],
-    )
+    assert.deepEqual([state.timing?.genMs, state.timing?.reasoningMs, state.timing?.textMs, state.timing?.toolArgMs, state.timing?.textBlocks], [900, undefined, undefined, undefined, undefined])
   })
 
   test('split totals accumulate across steps and stay plain JSON', () => {
@@ -442,10 +408,7 @@ describe('timing — the generation split (reasoning / text / tool args)', () =>
       }),
       stepEnd(6, { time: 10_500 }),
     ])
-    assert.deepEqual(
-      [drive.state.timing?.reasoningMs, drive.state.timing?.textMs, drive.state.timing?.reasoningBlocks, drive.state.timing?.textBlocks],
-      [500, 200, 2, 1],
-    )
+    assert.deepEqual([drive.state.timing?.reasoningMs, drive.state.timing?.textMs, drive.state.timing?.reasoningBlocks, drive.state.timing?.textBlocks], [500, 200, 2, 1])
     assertPlainJson(drive.state)
   })
 })
@@ -675,10 +638,7 @@ describe('timing — the idle carve (eventless stretches price out of the active
       stepEnd(3, { time: 300_000 }),
     ])
     assert.deepEqual([state.timing?.wallMs, state.timing?.idleMs], [300_000, 299_000])
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 100 },
-      { kind: 'other', start: 100, end: 1_000 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 100 }, { kind: 'other', start: 100, end: 1_000 }])
     assert.equal(state.requests[0].activeMs, 300_000, 'the request record keeps its own wait-based figure')
     assert.equal(Object.hasOwn(state, 'stepBeats'), false, 'the heartbeats are step-transient')
   })
@@ -702,12 +662,7 @@ describe('timing — the idle carve (eventless stretches price out of the active
       stepEnd(5, { time: 603_000 }),
     ])
     assert.deepEqual([state.timing?.wallMs, state.timing?.idleMs, state.timing?.toolBusyMs], [603_000, undefined, 600_000])
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 100 },
-      { kind: 'other', start: 100, end: 2_000 },
-      { kind: 'tools', start: 2_000, end: 602_000 },
-      { kind: 'other', start: 602_000, end: 603_000 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 100 }, { kind: 'other', start: 100, end: 2_000 }, { kind: 'tools', start: 2_000, end: 602_000 }, { kind: 'other', start: 602_000, end: 603_000 }])
   })
 
   test('an approval wait carves the busy window: idle total up, busy union down, activeMs unchanged', () => {
@@ -741,11 +696,7 @@ describe('timing — the idle carve (eventless stretches price out of the active
     ])
     assert.deepEqual([state.timing?.wallMs, state.timing?.idleMs, state.timing?.toolBusyMs], [201_000, 197_000, 0])
     assert.deepEqual(state.timing?.tools, { ask_user_question: { calls: 1, ms: 197_000 } })
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 200 },
-      { kind: 'other', start: 200, end: 3_000 },
-      { kind: 'other', start: 200_000, end: 201_000 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 200 }, { kind: 'other', start: 200, end: 3_000 }, { kind: 'other', start: 200_000, end: 201_000 }])
   })
 
   test('sub-threshold quiet stays overhead and books no idle total', () => {
@@ -755,10 +706,7 @@ describe('timing — the idle carve (eventless stretches price out of the active
       stepEnd(3, { time: 120_000 }),
     ])
     assert.deepEqual([state.timing?.wallMs, state.timing?.idleMs], [120_000, undefined])
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 100 },
-      { kind: 'other', start: 100, end: 120_000 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 100 }, { kind: 'other', start: 100, end: 120_000 }])
   })
 
   test('a hostile step instant closes the step with no beats, no carve, and no span', () => {
@@ -774,7 +722,7 @@ describe('timing — the idle carve (eventless stretches price out of the active
   test('a heartbeat flood skips the carve and keeps the wall figure whole', () => {
     const events: TimelineEvent[] = [stepStart(1, { time: 0 })]
     for (let i = 0; i < 1_030; i++) {
-      events.push(toolCall(i + 2, { callId: 'c' + i, name: 'bash', time: 1_000 + i }))
+      events.push(toolCall(i + 2, { callId: `c${i}`, name: 'bash', time: 1_000 + i }))
     }
     events.push(stepEnd(1_100, { time: 800_000 }))
     const { state } = driveTimeline(events)
@@ -859,8 +807,8 @@ describe('cumulative tallies in the fold', () => {
     const log: ReturnType<typeof toolCall>[] = [...baseLog()] as never[]
     for (let i = 0; i < 130; i++) {
       const seq = 4 + i * 2
-      log.push(toolCall(seq, { callId: 'c' + i, name: 'tool_' + i, arguments: '{}' }))
-      log.push(toolResult(seq + 1, { callId: 'c' + i, content: [{ type: 'text', text: 'ok' }] }))
+      log.push(toolCall(seq, { callId: `c${i}`, name: `tool_${i}`, arguments: '{}' }))
+      log.push(toolResult(seq + 1, { callId: `c${i}`, content: [{ type: 'text', text: 'ok' }] }))
     }
     const proto = log.length
     log.push(toolCall(proto, { callId: 'p', name: '__proto__', arguments: '{}' }))
@@ -868,7 +816,20 @@ describe('cumulative tallies in the fold', () => {
     const drive = driveTimeline(log)
     assert.equal(Object.keys(drive.state.toolTally ?? {}).length, 128)
     assert.equal(Object.hasOwn(drive.state.toolTally ?? {}, '__proto__'), false)
-    assert.equal(Object.keys(drive.state.toolTally ?? {}).length, 128)
+  })
+
+  test('counts Object.prototype names as plain numbers and keeps state and view schema-valid', () => {
+    const drive = driveTimeline([
+      ...baseLog(),
+      ...toolPair(4, 'c1', 'bash', { command: 'echo ok; constructor' }, 'ok'),
+      ...toolPair(6, 'c2', 'bash', { command: 'echo ok; constructor' }, 'ok'),
+      ...toolPair(8, 'c3', 'toString', {}, 'ok'),
+    ])
+    assert.deepEqual(drive.state.programTally, { echo: 2, constructor: 2 })
+    assert.deepEqual(drive.state.toolTally, { bash: 2, toString: 1 })
+    assert.deepEqual(drive.view.programTally, drive.state.programTally)
+    assert.equal(drive.def.stateSchema.safeParse(structuredClone(drive.state)).success, true)
+    assert.equal(drive.def.wire.viewSchema.safeParse(drive.view).success, true)
   })
 
   test('counts run_code PTC subcommands and their file operations in head-only folds', () => {

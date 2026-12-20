@@ -1,8 +1,10 @@
 import { vi } from 'vitest'
+import assert from 'node:assert/strict'
 import { rangeWindowOf, type OverviewRange, type TallyStat } from '../../src/client/overview'
 import { UNGROUPED_KEY } from '../../src/client/overviewModel'
 import type { ContextActivity, OverviewCoverage, OverviewPick, OverviewScope, OverviewSort, OverviewTallyField } from '../../src/shared/types'
 import { dayKeyOf } from '../../src/shared/days'
+import { queryAll, text } from './helpers/kit'
 
 export const win = (range: OverviewRange, now: number) => rangeWindowOf(range, now)
 
@@ -120,11 +122,7 @@ export function panelTalliesZero(): ServerTallies {
 }
 
 export function panelSessionsSnapshot(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    ids: ['a', 'b'],
-    byId: { a: { cwd: '/repo/alpha' }, b: { cwd: '/repo/beta' } },
-    ...over,
-  }
+  return { ids: ['a', 'b'], byId: { a: { cwd: '/repo/alpha' }, b: { cwd: '/repo/beta' } }, ...over }
 }
 
 export function pinCurrentSession(id: string | null): void {
@@ -132,7 +130,7 @@ export function pinCurrentSession(id: string | null): void {
   else localStorage.setItem('dsh.sessions.current', JSON.stringify({ sessionId: id }))
 }
 
-export const useHookOf = (snapshot: unknown) => (<T>(sel: (s: unknown) => T): T => sel(snapshot))
+export const hookOf = (snapshot: unknown) => (<T>(sel: (s: unknown) => T): T => sel(snapshot))
 
 export function panelSummaryRaw(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -154,7 +152,11 @@ export function panelSummaryRaw(over: Record<string, unknown> = {}): Record<stri
       { key: 'zero', value: 0 },
     ],
     timing: { wallMs: 180_000, ttftMs: 2_000, genMs: 60_000, calls: 8, toolsMs: 40_000, toolBusyMs: 30_000, toolCalls: 14, tools: {} },
-    windowTiming: { calls: 8, toolCalls: 14, toolsMs: 40_000, wallMs: 180_000 },
+    windowTiming: { calls: 8, toolCalls: 14, toolsMs: 40_000, activeMs: 180_000 },
+    series: [
+      { from: YESTERDAY, to: YESTERDAY, tokens: 800, costUsd: 0.6 },
+      { from: TODAY, to: TODAY, tokens: 1000, costUsd: 0.9 },
+    ],
     coverage: COMPLETE_COVERAGE,
     ...over,
   }
@@ -162,7 +164,7 @@ export function panelSummaryRaw(over: Record<string, unknown> = {}): Record<stri
 
 export function scopeOf(body: Record<string, unknown>): OverviewScope {
   const scope = body.scope
-  return scope !== null && typeof scope === 'object' ? scope as OverviewScope : {}
+  return scope !== null && typeof scope === 'object' ? scope : {}
 }
 
 function dayInWindow(key: string, window: { start?: number | null; end?: number | null }): boolean {
@@ -193,8 +195,8 @@ function matchesFilters(row: ServerRow, scope: OverviewScope, pick: OverviewPick
   const query = (scope.query ?? '').trim().toLowerCase()
   if (query !== '') {
     const inTitle = row.title.toLowerCase().includes(query)
-    const inCwd = row.cwd !== undefined && row.cwd.toLowerCase().includes(query)
-    const inLastUser = row.lastUser !== undefined && row.lastUser.toLowerCase().includes(query)
+    const inCwd = row.cwd?.toLowerCase().includes(query)
+    const inLastUser = row.lastUser?.toLowerCase().includes(query)
     if (!inTitle && !inCwd && !inLastUser) return false
   }
   if (scope.group !== null && scope.group !== undefined) {
@@ -225,16 +227,15 @@ function groupCountsOf(rows: readonly ServerRow[], workspaces: readonly string[]
 
 export function panelSummaryValue(body: Record<string, unknown>, rows: readonly ServerRow[] = panelRows()): Record<string, unknown> {
   const scope = scopeOf(body)
-  const coverage = scope.coverage ?? 'all'
-  const scoped = rows.filter(row => inRangeOf(row, scope.range))
-  const covered = scoped.filter(row => coveredOf(row, coverage))
+  const scoped = rows.filter(row => inRangeOf(row, scope.range)
+    && (scope.day === null || scope.day === undefined || row.activeDays.includes(scope.day)))
   return {
     revision: 'rev-summary',
     pricingReady: true,
     summary: panelSummaryRaw({
-      sessions: covered.length,
+      sessions: scoped.length,
       sessionsTotal: rows.length,
-      archivedScoped: covered.filter(row => row.archived === true).length,
+      archivedScoped: scoped.filter(row => row.archived === true).length,
       sessionsArchived: rows.filter(row => row.archived === true).length,
     }),
   }
@@ -244,6 +245,7 @@ export function panelDaysValue(): Record<string, unknown> {
   return {
     revision: 'rev-days',
     pricingReady: true,
+    today: TODAY,
     days: [
       { key: TODAY, tokens: 100, sessions: 1, costUsd: 0.05 },
       { key: YESTERDAY, tokens: 75, sessions: 2, costUsd: null },
@@ -304,21 +306,11 @@ export function panelTallyValue(body: Record<string, unknown>, tallies: ServerTa
   return { revision: 'rev-tally', pricingReady: true, tally: { field, stats: tallies[field] } }
 }
 
-export function panelProjectsValue(body: Record<string, unknown>, rows: readonly ServerRow[] = panelRows()): Record<string, unknown> {
-  const scope = scopeOf(body)
-  const coverage = scope.coverage ?? 'all'
-  const window = rangeWindowOfScope(scope.range)
+export function panelProjectsValue(_body: Record<string, unknown>, rows: readonly ServerRow[] = panelRows()): Record<string, unknown> {
   const stats = new Map<string, { key: string; tokens: number; sessions: number }>()
   for (const row of rows) {
-    if (!coveredOf(row, coverage) || !inRangeOf(row, scope.range)) continue
     let tokens = 0
-    for (const [key, value] of Object.entries(row.dayTokens ?? {})) {
-      if (scope.day !== null && scope.day !== undefined) {
-        if (key === scope.day) tokens += value
-      } else if (dayInWindow(key, window)) {
-        tokens += value
-      }
-    }
+    for (const value of Object.values(row.dayTokens ?? {})) tokens += value
     const key = row.group ?? UNGROUPED_KEY
     const prev = stats.get(key)
     if (prev === undefined) stats.set(key, { key, tokens, sessions: 1 })
@@ -358,7 +350,7 @@ export function stubPanelRoutes(routes: PanelRoutes = {}): RouteCall[] {
   const rows = routes.rows ?? panelRows()
   vi.stubGlobal('fetch', async (input: unknown, init?: { body?: string; method?: string }) => {
     const route = String(input)
-    const body = init?.body === undefined ? {} : JSON.parse(String(init.body)) as Record<string, unknown>
+    const body = init?.body === undefined ? {} : JSON.parse(init.body) as Record<string, unknown>
     calls.push({ route, body, method: init?.method })
     if (route.endsWith('/overview')) {
       const part = body.part
@@ -387,9 +379,28 @@ export function overviewBodies(calls: readonly RouteCall[], part: string): Recor
 }
 
 export function withoutRevision(body: Record<string, unknown>): Record<string, unknown> {
-  const { revision, ...rest } = body
-  void revision
+  const { revision: _revision, ...rest } = body
   return rest
+}
+
+export function cardsOf(container: HTMLElement): HTMLElement[] {
+  return queryAll(container, '.lc-ov-grid > .lc-ov-session')
+}
+
+export function cardWith(container: HTMLElement, title: string): HTMLElement {
+  const card = cardsOf(container).find(c => text(c).includes(title))
+  assert.ok(card !== undefined, `the grid drew ${title}`)
+  return card
+}
+
+export function miniValues(card: HTMLElement): (string | null)[] {
+  return queryAll(card, '.lc-ov-mini-value').map(el => el.textContent)
+}
+
+export function calendarDay(key: string): HTMLElement {
+  const el = queryAll(document.body, '.lc-dp-cell').find(d => d.getAttribute('aria-label') === key)
+  assert.ok(el !== undefined, `the calendar drew ${key}`)
+  return el
 }
 
 export type { ContextActivity }

@@ -50,10 +50,7 @@ describe('injection agent labels', () => {
     const named = driveTimeline([
       catalogEvent(1, 'sid-1', { mode: 'continuable', name: 'spec-review', label: 'Spec review of the change' }),
     ]).state.events[0]
-    assert.deepEqual(
-      { kind: named.kind, form: named.form, name: named.name, detail: named.detail, sub: named.sub },
-      { kind: 'agent', form: 'spawn', name: 'spec-review', detail: 'Spec review of the change', sub: 'continuable' },
-    )
+    assert.deepEqual({ kind: named.kind, form: named.form, name: named.name, detail: named.detail, sub: named.sub }, { kind: 'agent', form: 'spawn', name: 'spec-review', detail: 'Spec review of the change', sub: 'continuable' })
     const labelOnly = driveTimeline([
       catalogEvent(1, 'sid-1', { mode: 'one-shot', label: 'Quick check' }),
     ]).state.events[0]
@@ -91,9 +88,7 @@ describe('injection agent labels', () => {
     ]).state
     assert.ok(!('agent' in noSummary.events[0]))
     const unmatched = driveTimeline([
-      injected(1, {
-        kind: 'subagent-settled', form: 'notice', summary: 'Other.', senderSessionId: 'child-1',
-      }, 'closing note'),
+      injected(1, { kind: 'subagent-settled', form: 'notice', summary: 'Other.', senderSessionId: 'child-1' }, 'closing note'),
     ]).state
     assert.ok(!('agent' in unmatched.events[0]))
   })
@@ -178,10 +173,7 @@ describe('injection agent labels', () => {
     ]).state
     assert.equal(single.events[0].agent, 'Alpha')
     const many = driveTimeline([
-      injected(1, {
-        kind: 'session-reference', form: 'recall',
-        references: [{ label: 'Alpha' }, { label: 'Beta' }, { label: '' }, null],
-      }),
+      injected(1, { kind: 'session-reference', form: 'recall', references: [{ label: 'Alpha' }, { label: 'Beta' }, { label: '' }, null] }),
     ]).state
     assert.equal(many.events[0].agent, 'Alpha +1')
     const selfLabel = driveTimeline([
@@ -218,7 +210,7 @@ describe('injection agent labels', () => {
   test('alias ids cap at 512 and head-only rows drop the map', () => {
     const events: TimelineEvent[] = []
     for (let i = 0; i < 513; i++) {
-      events.push(catalogEvent(i + 1, 'agent-' + String(i), { mode: 'continuable', label: 'task ' + String(i) }))
+      events.push(catalogEvent(i + 1, `agent-${String(i)}`, { mode: 'continuable', label: `task ${String(i)}` }))
     }
     const capped = driveTimeline(events).state
     assert.equal(capped.agents?.['agent-0']?.catalogLabel, 'task 0')

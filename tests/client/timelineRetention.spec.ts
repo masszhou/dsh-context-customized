@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { act, createElement as h, type ReactElement } from 'react'
 import { afterEach, beforeEach, describe, test, vi } from 'vitest'
 import { invalidate } from '../../src/client/invalidation'
-import { type ContextTimelineDetail } from '../../src/shared/types'
-import { DetailStore, detailStoreOf, resetTimelineDetailStores, useTimelineSource } from '../../src/client/timelineSource'
-import { mount, text, until, makeKit, query } from './helpers/kit'
+import { DetailStore, detailStoreOf, resetTimelineDetailStores } from '../../src/client/timelineSource'
+import { assertElementAttribute, assertElementExists, mount, text, until, makeKit } from './helpers/kit'
+import { detail, DetailProbe, probeRead, slimHead, stubDetailFetch } from './helpers/detailFixtures'
 import { revealInScrollParent, revealRowInCard, scrollIntoViewIfPossible, scrollToPos, settleReveal } from '../../src/client/revealScroll'
 import { DICT_EN, DICT_ZH } from '../../src/client/i18n'
 import { makeAgentHeads } from '../../src/client/agentHeads'
@@ -15,54 +15,6 @@ import { type ContextViewProps, type SidebarTabDefinitionLike } from '../../src/
 import { TestClientCtx, asClientCtx } from './helpers/harness'
 
 describe('timelineRetention', () => {
-
-function detail(rev: number, over: Record<string, unknown> = {}): ContextTimelineDetail {
-  return {
-    rev,
-    requests: [{ seq: rev, time: 0, system: 1, tools: 2, user: 3, inject: 0, assistant: 4, tool: 5, total: 15 }],
-    events: [{ seq: rev, time: 0, kind: 'inject', form: 'context' }],
-    nodes: [{ seq: rev, cat: 'user', tokens: 3 }],
-    droppedNodes: 0,
-    archive: [],
-    ...over,
-  }
-}
-
-function slimHead(rev: number, over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    ok: true,
-    model: 'm',
-    current: { system: 1, tools: 2, user: 3, inject: 0, skill: 0, assistant: 4, tool: 5, total: 15 },
-    counts: { turns: 1, steps: 1, injects: 1, compactions: 0, prunes: 0 },
-    last: { seq: 9, total: 15, prompt: 14 },
-    detailRev: rev,
-    ...over,
-  }
-}
-
-function stubDetailFetch(behavior: () => { status?: number; body?: unknown }): void {
-  vi.stubGlobal('fetch', async () => {
-    const outcome = await behavior()
-    const status = outcome.status ?? 200
-    return { ok: status === 200, status, json: async () => outcome.body }
-  })
-}
-
-function RetentionProbe(props: { sessionId?: string; value?: unknown; useProjection?: (key: string) => unknown }): ReactElement {
-  const useProjection = props.useProjection ?? ((key: string) => (key === 'contextTimeline' ? props.value : undefined))
-  const source = useTimelineSource({ sessionId: props.sessionId, useProjection })
-  const data = source.data
-  return h('div', null,
-    h('span', { 'data-k': 'state' }, source.detailState),
-    h('span', { 'data-k': 'cost' }, String(data?.costRead?.usd ?? 'x')),
-    h('span', { 'data-k': 'cmds' }, String(data?.commands?.length ?? 'x')),
-    h('button', { 'data-k': 'retry', onClick: source.retryDetail }, 'retry'),
-    h('button', { 'data-k': 'part', onClick: () => source.ensurePart('nodes') }, 'part'))
-}
-
-function probeRead(container: HTMLElement, key: string): string {
-  return text(container.querySelector(`[data-k="${key}"]`) as HTMLElement)
-}
 
 afterEach(() => {
   resetTimelineDetailStores()
@@ -116,7 +68,7 @@ describe('detailStoreOf', () => {
 
   test('the page cache bounds retained payloads; a demoted session reads again', async () => {
     const calls = countingFetch()
-    const ids = Array.from({ length: 12 }, (_, i) => 'cap-' + i)
+    const ids = Array.from({ length: 12 }, (_, i) => `cap-${i}`)
     for (const id of ids) await visitStore(id)
     assert.equal(detailStoreOf(ids[11]).hasPayload, true, 'the newest visit stays cached')
     assert.equal(detailStoreOf(ids[0]).hasPayload, false, 'the oldest visit was demoted')
@@ -128,7 +80,7 @@ describe('detailStoreOf', () => {
 
   test('a mounted store is never demoted', async () => {
     countingFetch()
-    const ids = Array.from({ length: 12 }, (_, i) => 'live-' + i)
+    const ids = Array.from({ length: 12 }, (_, i) => `live-${i}`)
     const held = detailStoreOf(ids[0])
     const off = held.subscribe(() => {})
     held.request(1)
@@ -142,7 +94,7 @@ describe('detailStoreOf', () => {
 
   test('payload growth is trimmed as it lands, without waiting for the next open', async () => {
     countingFetch()
-    const ids = Array.from({ length: 12 }, (_, i) => 'burst-' + i)
+    const ids = Array.from({ length: 12 }, (_, i) => `burst-${i}`)
     const created: DetailStore[] = []
     for (const id of ids) {
       const store = detailStoreOf(id)
@@ -160,7 +112,6 @@ describe('detailStoreOf', () => {
     assert.equal(created[11].hasPayload, true)
   })
 })
-
 
 describe('detailStoreOf — pricing invalidation', () => {
   beforeEach(() => { vi.useFakeTimers() })
@@ -234,7 +185,7 @@ describe('detailStoreOf — pricing invalidation', () => {
     vi.stubGlobal('fetch', () => {
       calls++
       return new Promise((resolve) => {
-        release = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, value: detail(1) }) })
+        release = () => { resolve({ ok: true, status: 200, json: async () => ({ ok: true, value: detail(1) }) }) }
       })
     })
     const store = detailStoreOf('racing-priced')
@@ -268,7 +219,7 @@ describe('useTimelineSource — retention wiring', () => {
       calls++
       return { ok: true, status: 200, json: async () => ({ ok: true, value: detail(1) }) }
     })
-    const m = await mount(h(RetentionProbe, {}))
+    const m = await mount(h(DetailProbe, {}))
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)) })
     try {
       assert.equal(probeRead(m.container, 'state'), 'loading')
@@ -295,7 +246,7 @@ describe('useTimelineSource — retention wiring', () => {
         }),
       },
     }))
-    const m = await mount(h(RetentionProbe, { sessionId: 's1', value: slimHead(1) }))
+    const m = await mount(h(DetailProbe, { sessionId: 's1', value: slimHead(1) }))
     try {
       await until(() => probeRead(m.container, 'state') === 'ready', 'the detail never landed')
       assert.equal(probeRead(m.container, 'cost'), '2.5')
@@ -306,13 +257,8 @@ describe('useTimelineSource — retention wiring', () => {
   })
 
   test('the fresher costRead carried by the served detail head wins over the projection copy', async () => {
-    stubDetailFetch(() => ({
-      body: {
-        ok: true,
-        value: detail(1, { head: { ...slimHead(1), costRead: { usd: 2.5, ready: true } } }),
-      },
-    }))
-    const m = await mount(h(RetentionProbe, { sessionId: 's1', value: { ...slimHead(1), costRead: { usd: 9, ready: true } } }))
+    stubDetailFetch(() => ({ body: { ok: true, value: detail(1, { head: { ...slimHead(1), costRead: { usd: 2.5, ready: true } } }) } }))
+    const m = await mount(h(DetailProbe, { sessionId: 's1', value: { ...slimHead(1), costRead: { usd: 9, ready: true } } }))
     try {
       await until(() => probeRead(m.container, 'state') === 'ready', 'the detail never landed')
       assert.equal(probeRead(m.container, 'cost'), '2.5')
@@ -562,6 +508,7 @@ describe('scrollIntoViewIfPossible', () => {
     Object.defineProperty(bare, 'scrollIntoView', { value: undefined })
     assert.doesNotThrow(() => {
       scrollIntoViewIfPossible(null)
+      scrollIntoViewIfPossible(undefined)
       scrollIntoViewIfPossible(bare)
     })
     const calls: (ScrollIntoViewOptions | undefined)[] = []
@@ -704,7 +651,7 @@ describe('watchSidebarContextTab — the optional registration', () => {
     assert.equal(title[0].registration.key, SIDEBAR_CONTEXT_ID)
 
     const m = await mount(h(title[0].component as () => ReactElement))
-    assert.equal(query<SVGSVGElement>(m.container, 'svg').getAttribute('width'), '16')
+    assertElementAttribute(m.container, 'svg', 'width', '16')
     assert.equal(text(m.container), 'Context')
     await m.unmount()
 
@@ -736,7 +683,7 @@ describe('watchSidebarContextTab — the optional registration', () => {
     ctx.setService('sidebarRightTabs', registry())
     wire(ctx, view)
     const component = ctx.slots.of('sidebar.right.pane.tab')[0].component
-    const props = { sessionId: 's-1', useProjection: () => undefined }
+    const props = { sessionId: 's-1', useProjection: () => {} }
     assert.equal(component(props), 'context-view')
     assert.equal(seen.length, 1)
     assert.notEqual(seen[0], props, 'the marker rides a copy, never the seat object')
@@ -768,7 +715,7 @@ describe('watchSidebarContextTab — the optional registration', () => {
         ? { ok: true, current: { system: 10, tools: 20, user: 30, inject: 0, skill: 0, assistant: 0, tool: 0, total: 60 }, requests: [], events: [], nodes: [], droppedNodes: 0, archive: [] }
         : undefined),
     }) as ReactElement)
-    assert.ok(query(m.container, '.lc-agents') !== null, 'the panel keeps the family card')
+    assertElementExists(m.container, '.lc-agents', 'the panel keeps the family card')
     assert.ok(text(m.container).includes(DICT_EN['agents.solo']), 'and renders it with real data')
     await m.unmount()
     ctx.dispose()
@@ -816,7 +763,7 @@ describe('watchSidebarContextTab — the optional registration', () => {
     const ctx = new TestClientCtx()
     ctx.setService('sidebarRightTabs', registry())
     ;(ctx as unknown as { slots: unknown }).slots = {
-      inject: () => undefined,
+      inject: () => {},
       register: () => () => {},
     }
     wire(ctx)

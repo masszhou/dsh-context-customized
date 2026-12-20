@@ -15,12 +15,13 @@ export const MILESTONE_PRIORITY: Record<MilestoneKind, number> = {
   'team-task-create': 6,
   'todo-add': 7,
   ask: 8,
-  longest: 9,
-  growth: 10,
-  spawn: 11,
-  agent: 12,
-  skill: 13,
-  model: 14,
+  cua: 9,
+  longest: 10,
+  growth: 11,
+  spawn: 12,
+  agent: 13,
+  skill: 14,
+  model: 15,
 }
 
 export interface MilestoneEventEntry {
@@ -222,7 +223,7 @@ function mergeCluster(members: MilestoneGroup[]): MilestoneGroup {
   const lead = entries[0]
   const representative = owner.get(lead.kind) as MilestoneGroup
   return {
-    key: 'c:' + members[0].key + ':' + members[members.length - 1].key,
+    key: `c:${members[0].key}:${members[members.length - 1].key}`,
     targetIdx: representative.targetIdx,
     targetSeq: representative.targetSeq,
     targetTurn: representative.targetTurn,

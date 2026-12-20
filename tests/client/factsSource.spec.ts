@@ -2,11 +2,11 @@
 
 import assert from 'node:assert/strict'
 import { afterEach, describe, test, vi } from 'vitest'
-import { DetailStore, detailBytesOf, detailStoreOf, factsOf, makeFactsFetchers, resetTimelineDetailStores, type FactPart } from '../../src/client/timelineSource'
+import { detailBytesOf, detailStoreOf, factsOf, makeFactsFetchers, resetTimelineDetailStores, type FactPart } from '../../src/client/timelineSource'
 import { RouteError } from '../../src/client/route'
 import { type ContextTimelineDetail } from '../../src/shared/types'
 import { WIRE_BYTES } from '../../src/shared/bytes'
-import { core, head, series, storeOf, T0 } from './helpers/factsFixtures'
+import { core, head, legacyStoreOf, series, storeOf, T0 } from './helpers/factsFixtures'
 import { until } from './helpers/kit'
 import { invalidate, resetInvalidations, subscribeInvalidations, type InvalidationEvent } from '../../src/client/invalidation'
 
@@ -39,6 +39,7 @@ describe('factsOf decoding', () => {
       parts: {
         head: head(3),
         series: series(3),
+        systemArchive: [{ seq: 2, time: T0, tokens: 4, gone: 6 }],
         nodes: {
           nodes: [{ seq: 3, cat: 'user', tokens: 2 }],
           archive: [{ seq: 1, cat: 'tool', tokens: 1, gone: 3 }],
@@ -54,6 +55,16 @@ describe('factsOf decoding', () => {
           commandStats: { runs: 1, failed: 0, ms: 5, bg: 0 },
         },
         spans: [{ kind: 'text', start: 1, end: 2 }],
+        brief: [{
+          seq: 3,
+          opener: { seq: 1, cat: 'user', text: 'hi', form: 'notice' },
+          inputs: [
+            { seq: 2, cat: 'tool', tag: 'read', text: 'a.ts', err: true },
+            { nope: 1 },
+          ],
+          hiddenInputs: 2,
+          response: { seq: 3, cat: 'assistant', tag: 'read › edit' },
+        }],
       },
       missing: ['spans', 'nope'],
     })
@@ -63,6 +74,7 @@ describe('factsOf decoding', () => {
     assert.equal(read.asOfSeq, 7)
     assert.equal(read.parts.head?.detailRev, 3)
     assert.equal(read.parts.series?.length, 1)
+    assert.deepEqual(read.parts.systemArchive, [{ seq: 2, time: T0, tokens: 4, gone: 6 }])
     assert.equal(read.parts.nodes?.nodes.length, 1)
     assert.equal(read.parts.nodes?.archive.length, 1)
     assert.equal(read.parts.nodes?.surfaceFloor, 2)
@@ -73,6 +85,13 @@ describe('factsOf decoding', () => {
     assert.equal(read.parts.commands?.commandsFloor, 1)
     assert.equal(read.parts.commands?.commandStats?.runs, 1)
     assert.equal(read.parts.spans?.length, 1)
+    assert.equal(read.parts.brief?.length, 1)
+    assert.equal(read.parts.brief?.[0].opener?.text, 'hi')
+    assert.equal(read.parts.brief?.[0].opener?.form, 'notice')
+    assert.equal(read.parts.brief?.[0].inputs.length, 1)
+    assert.equal(read.parts.brief?.[0].inputs[0].err, true)
+    assert.equal(read.parts.brief?.[0].hiddenInputs, 2)
+    assert.equal(read.parts.brief?.[0].response?.tag, 'read › edit')
     assert.deepEqual(read.missing, ['spans', 'nope'])
   })
 
@@ -116,15 +135,48 @@ describe('factsOf decoding', () => {
   test('tolerates parts with bad member shapes instead of throwing', () => {
     const read = factsOf({
       rev: 1,
-      parts: { head: 'nope', series: 'bad', nodes: { nodes: 1, archive: [] }, files: { fileOps: 3 }, commands: { commands: 'x', commandStats: 'y' }, spans: {} },
+      parts: {
+        head: 'nope', series: 'bad', recent: 'bad', nodes: { nodes: 1, archive: [] },
+        files: { fileOps: 3 }, commands: { commands: 'x', commandStats: 'y' }, spans: {},
+        brief: [
+          null,
+          { seq: 'x' },
+          { seq: 4 },
+          { seq: 5, cat: 'tool', opener: 'bad', response: { seq: 6, cat: 4 }, inputs: [null] },
+        ],
+      },
     })
     assert.ok(read !== null)
     assert.equal(read.parts.head, undefined)
     assert.equal(read.parts.series, undefined)
+    assert.equal(read.parts.recent, undefined)
     assert.equal(read.parts.nodes, undefined)
     assert.equal(read.parts.files, undefined)
     assert.equal(read.parts.commands, undefined)
     assert.equal(read.parts.spans, undefined)
+    assert.equal(read.parts.brief?.length, 2)
+    assert.equal(read.parts.brief?.[0].seq, 4)
+    assert.deepEqual(read.parts.brief?.[0].inputs, [])
+    assert.equal(read.parts.brief?.[1].seq, 5)
+    assert.equal(read.parts.brief?.[1].opener, undefined)
+    assert.equal(read.parts.brief?.[1].response, undefined)
+    assert.deepEqual(read.parts.brief?.[1].inputs, [])
+    assert.equal(factsOf({ rev: 1, parts: { brief: 'bad' } })?.parts.brief, undefined)
+  })
+
+  test('a recent window needs both its requests and its events to decode', () => {
+    const rows = [{ seq: 3, time: 1, total: 9, system: 1, tools: 2, user: 1, inject: 0, assistant: 2, tool: 3 }]
+    const events = [{ seq: 2, time: T0, kind: 'compaction' }]
+    const read = factsOf({ rev: 1, parts: { recent: { requests: rows, events } } })
+    assert.ok(read !== null)
+    assert.deepEqual(read.parts.recent?.requests, rows)
+    assert.deepEqual(read.parts.recent?.events, events)
+    const rowsOnly = factsOf({ rev: 1, parts: { recent: { requests: rows } } })
+    assert.equal(rowsOnly?.parts.recent, undefined)
+    const eventsOnly = factsOf({ rev: 1, parts: { recent: { events } } })
+    assert.equal(eventsOnly?.parts.recent, undefined)
+    const empty = factsOf({ rev: 1, parts: { recent: { requests: [], events: [] } } })
+    assert.deepEqual(empty?.parts.recent, { requests: [], events: [] })
   })
 })
 
@@ -163,10 +215,9 @@ describe('DetailStore over the facts protocol', () => {
     store.ensurePart('nodes', {})
     await until(() => windows.length === 1, 'the base window never fired')
     for (const window of [{ requestsTail: 3 }, { nodesTail: 4 }, { eventsTail: 5 }, { filesTail: 6 }, { commandsTail: 7 }, { spansTail: 8 }]) {
-      store.ensurePart('nodes', window as never)
+      store.ensurePart('nodes', window)
       await until(() => windows.length > 1, 'the changed window never fired')
     }
-    assert.equal(windows.length, 7)
     assert.deepEqual(windows, [{}, { requestsTail: 3 }, { nodesTail: 4 }, { eventsTail: 5 }, { filesTail: 6 }, { commandsTail: 7 }, { spansTail: 8 }])
     store.release()
   })
@@ -197,10 +248,7 @@ describe('DetailStore over the facts protocol', () => {
     const store = storeOf(async () => core(2), async (part) => {
       calls.push(part)
       if (part === 'nodes') {
-        return {
-          rev: 2,
-          parts: { nodes: { nodes: [{ seq: 2, cat: 'user', tokens: 1 }], archive: [], droppedNodes: 0 } },
-        }
+        return { rev: 2, parts: { nodes: { nodes: [{ seq: 2, cat: 'user', tokens: 1 }], archive: [], droppedNodes: 0 } } }
       }
       if (part === 'requests') return { rev: 2, parts: { requests: [{ seq: 2, time: T0, system: 1, tools: 0, user: 0, inject: 0, assistant: 0, tool: 0, total: 1 }] } }
       return { rev: 2, parts: {} }
@@ -409,42 +457,26 @@ describe('DetailStore over the facts protocol', () => {
     }
   })
 
-  test('a part failure after release arms no retry', async () => {
-    vi.useFakeTimers()
-    try {
-      let rejectPart!: (reason: unknown) => void
-      const store = storeOf(async () => core(1), async () => new Promise((_resolve, reject) => { rejectPart = reject }))
-      store.subscribe(() => {})
-      store.request(1)
-      await vi.advanceTimersByTimeAsync(0)
-      store.ensurePart('nodes')
-      await vi.advanceTimersByTimeAsync(0)
-      store.release()
-      rejectPart(new Error('late'))
-      await vi.advanceTimersByTimeAsync(0)
-      assert.equal(store.getSnapshot().pending, false, 'the stale generation armed no retry')
-      assert.equal(store.getSnapshot().detail, null)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  test('a part failure after the last subscriber left arms no retry', async () => {
-    vi.useFakeTimers()
-    try {
-      let rejectPart!: (reason: unknown) => void
-      const store = storeOf(async () => core(1), async () => new Promise((_resolve, reject) => { rejectPart = reject }))
-      const off = store.subscribe(() => {})
-      store.request(1)
-      await vi.advanceTimersByTimeAsync(0)
-      store.ensurePart('nodes')
-      await vi.advanceTimersByTimeAsync(0)
-      off()
-      rejectPart(new Error('offline'))
-      await vi.advanceTimersByTimeAsync(0)
-      assert.equal(store.getSnapshot().pending, false, 'a parked store does not arm retries')
-    } finally {
-      vi.useRealTimers()
+  test('a part failure after release or after the last subscriber left arms no retry', async () => {
+    for (const inactive of ['release', 'unsubscribe'] as const) {
+      vi.useFakeTimers()
+      try {
+        let rejectPart!: (reason: unknown) => void
+        const store = storeOf(async () => core(1), async () => new Promise((_resolve, reject) => { rejectPart = reject }))
+        const off = store.subscribe(() => {})
+        store.request(1)
+        await vi.advanceTimersByTimeAsync(0)
+        store.ensurePart('nodes')
+        await vi.advanceTimersByTimeAsync(0)
+        if (inactive === 'release') store.release()
+        else off()
+        rejectPart(new Error('late'))
+        await vi.advanceTimersByTimeAsync(0)
+        assert.equal(store.getSnapshot().pending, false, `${inactive} arms no retry`)
+        if (inactive === 'release') assert.equal(store.getSnapshot().detail, null)
+      } finally {
+        vi.useRealTimers()
+      }
     }
   })
 
@@ -524,14 +556,10 @@ describe('DetailStore over the facts protocol', () => {
     }
     let coreCalls = 0
     let legacyReads = 0
-    const store = new DetailStore({
-      core: async () => {
-        coreCalls++
-        return { rev: 1, live: true, parts: { head: head(1) as never }, missing: ['series'] }
-      },
-      part: async () => null,
-      legacy: async () => { legacyReads++; return legacyDetail },
-    }, 0)
+    const store = legacyStoreOf(async () => {
+      coreCalls++
+      return { rev: 1, live: true, parts: { head: head(1) as never }, missing: ['series'] }
+    }, async () => { legacyReads++; return legacyDetail })
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.hasPayload, 'the fallback detail never landed')
@@ -555,15 +583,11 @@ describe('DetailStore over the facts protocol', () => {
     }
     let coreCalls = 0
     let legacyReads = 0
-    const store = new DetailStore({
-      core: async () => {
-        coreCalls++
-        if (coreCalls === 1) throw new RouteError('offline', 500)
-        return { rev: 1, live: true, parts: { head: head(1) as never, series: series(1) as never } }
-      },
-      part: async () => null,
-      legacy: async () => { legacyReads++; return legacyDetail },
-    }, 0)
+    const store = legacyStoreOf(async () => {
+      coreCalls++
+      if (coreCalls === 1) throw new RouteError('offline', 500)
+      return { rev: 1, live: true, parts: { head: head(1) as never, series: series(1) as never } }
+    }, async () => { legacyReads++; return legacyDetail })
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.hasPayload, 'the fallback detail never landed')
@@ -579,15 +603,11 @@ describe('DetailStore over the facts protocol', () => {
   test('a plain core failure is transient and retries facts', async () => {
     let coreCalls = 0
     let legacyReads = 0
-    const store = new DetailStore({
-      core: async () => {
-        coreCalls++
-        if (coreCalls === 1) throw new Error('offline')
-        return core(1)
-      },
-      part: async () => null,
-      legacy: async () => { legacyReads++; return emptyDetail(1) },
-    }, 0)
+    const store = legacyStoreOf(async () => {
+      coreCalls++
+      if (coreCalls === 1) throw new Error('offline')
+      return core(1)
+    }, async () => { legacyReads++; return emptyDetail(1) })
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.hasPayload, 'the fallback never landed')
@@ -601,15 +621,11 @@ describe('DetailStore over the facts protocol', () => {
   test('a null core read that the legacy route can serve does not latch facts', async () => {
     let coreCalls = 0
     let legacyReads = 0
-    const store = new DetailStore({
-      core: async () => {
-        coreCalls++
-        if (coreCalls === 1) return null
-        return core(1)
-      },
-      part: async () => null,
-      legacy: async () => { legacyReads++; return emptyDetail(1) },
-    }, 0)
+    const store = legacyStoreOf(async () => {
+      coreCalls++
+      if (coreCalls === 1) return null
+      return core(1)
+    }, async () => { legacyReads++; return emptyDetail(1) })
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.hasPayload, 'the legacy fallback never landed')
@@ -626,14 +642,10 @@ describe('DetailStore over the facts protocol', () => {
     const legacyDetail = emptyDetail(1)
     let coreCalls = 0
     let legacyReads = 0
-    const store = new DetailStore({
-      core: async () => {
-        coreCalls++
-        throw new RouteError('missing', 404)
-      },
-      part: async () => null,
-      legacy: async () => { legacyReads++; return legacyDetail },
-    }, 0)
+    const store = legacyStoreOf(async () => {
+      coreCalls++
+      throw new RouteError('missing', 404)
+    }, async () => { legacyReads++; return legacyDetail })
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.hasPayload, 'the legacy detail never landed')
@@ -648,14 +660,10 @@ describe('DetailStore over the facts protocol', () => {
   test('a legacy-shaped core response latches the legacy route without a second read', async () => {
     let coreCalls = 0
     let legacyReads = 0
-    const store = new DetailStore({
-      core: async () => {
-        coreCalls++
-        return emptyDetail(1) as never
-      },
-      part: async () => null,
-      legacy: async () => { legacyReads++; return emptyDetail(1) },
-    }, 0)
+    const store = legacyStoreOf(async () => {
+      coreCalls++
+      return emptyDetail(1)
+    }, async () => { legacyReads++; return emptyDetail(1) })
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.hasPayload, 'the legacy-shaped core never landed')
@@ -668,10 +676,7 @@ describe('DetailStore over the facts protocol', () => {
   })
 
   test('a missing facts route without a legacy fetcher fails cleanly', async () => {
-    const store = new DetailStore({
-      core: async () => { throw new RouteError('missing', 404) },
-      part: async () => null,
-    }, 0)
+    const store = storeOf(async () => { throw new RouteError('missing', 404) })
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.getSnapshot().failed, 'the missing route never settled')
@@ -680,7 +685,7 @@ describe('DetailStore over the facts protocol', () => {
   })
 
   test('fails when the core read is empty and no legacy fetcher exists', async () => {
-    const store = new DetailStore({ core: async () => null, part: async () => null }, 0)
+    const store = storeOf(async () => null)
     store.subscribe(() => {})
     store.request(1)
     await until(() => store.getSnapshot().failed, 'the empty read never settled')
@@ -756,7 +761,7 @@ describe('makeFactsFetchers over HTTP', () => {
     const core = await fetchers.core()
     assert.ok(core !== null && 'parts' in core)
     assert.equal(requests[0]?.url, 'api/dsh-context/facts')
-    assert.deepEqual(requests[0]?.body, { sessionId: 's1', parts: ['head', 'series'] })
+    assert.deepEqual(requests[0]?.body, { sessionId: 's1', parts: ['head', 'series', 'systemArchive'] })
     const part = await fetchers.part('nodes', { nodesTail: 10 })
     assert.equal(part !== null, true)
     assert.deepEqual(requests[1]?.body, { sessionId: 's1', parts: ['nodes'], window: { nodesTail: 10 } })
@@ -782,12 +787,7 @@ describe('invalidation seam', () => {
       invalidate('sessions', { revision: 4 })
       invalidate('heads', { sessionId: 's1' })
       invalidate('pricing', { sessionId: 's1', revision: 2 })
-      assert.deepEqual(seen, [
-        { kind: 'overview' },
-        { kind: 'sessions', revision: 4 },
-        { kind: 'heads', sessionId: 's1' },
-        { kind: 'pricing', sessionId: 's1', revision: 2 },
-      ])
+      assert.deepEqual(seen, [{ kind: 'overview' }, { kind: 'sessions', revision: 4 }, { kind: 'heads', sessionId: 's1' }, { kind: 'pricing', sessionId: 's1', revision: 2 }])
     } finally {
       off()
       resetInvalidations()
@@ -796,7 +796,7 @@ describe('invalidation seam', () => {
 
   test('unsubscribe and reset stop delivery, including listeners changed mid-dispatch', () => {
     const seen: string[] = []
-    const second = (event: InvalidationEvent): void => { seen.push('second:' + event.kind) }
+    const second = (event: InvalidationEvent): void => { seen.push(`second:${event.kind}`) }
     const offFirst = subscribeInvalidations(() => {
       seen.push('first')
       offFirst()
@@ -808,7 +808,7 @@ describe('invalidation seam', () => {
       assert.deepEqual(seen, ['first', 'second:fleet'])
       invalidate('fleet')
       assert.deepEqual(seen, ['first', 'second:fleet'])
-      subscribeInvalidations(event => { seen.push('third:' + event.kind) })
+      subscribeInvalidations(event => { seen.push(`third:${event.kind}`) })
       resetInvalidations()
       invalidate('overview')
       assert.deepEqual(seen, ['first', 'second:fleet'])

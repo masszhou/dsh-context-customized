@@ -1,21 +1,23 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { formatCost, toCurrency, type CostCurrency } from '../cost'
 import { RING_COLOR } from '../categories'
 import { fmt } from '../format'
 import {
-  currentSessionOf, dayRangeWindow, rangeWindowOf, UNGROUPED_KEY,
+  currentSessionOf, dayRangeWindow, UNGROUPED_KEY,
   type DayRange, type DayTotals, type OverviewCoverage, type OverviewRange, type OverviewSort,
   type TallyField, type TallyStat,
 } from '../overview'
-import { foldStateOf, retryBackfill, useOverviewDays, useOverviewPage, useOverviewProjects, useOverviewSummary, useOverviewTally } from '../overviewSource'
-import type { PartState } from '../overviewSource'
-import type { OverviewRange as HostRange, OverviewScope, OverviewSummary, BackfillSessionIssue } from '../../shared/types'
+import {
+  foldStateOf, retryBackfill, useOverviewDays, useOverviewPage, useOverviewProjects, useOverviewSummary,
+  useOverviewTally, type PartState,
+} from '../overviewSource'
+import type { OverviewRange as HostRange, OverviewScope, OverviewSummary, BackfillSessionIssue, SkillInfo } from '../../shared/types'
 import { openPluginSettings, openSessionVia, seatKeyOf, type ClientCtx } from '../services'
 import { readSkillCatalog } from '../skills'
 import type { ContextSettings } from '../settings'
-import type { SkillInfo } from '../../shared/types'
-import { dayKeyOf } from '../../shared/days'
+import { daysBackOf, shiftDayKey } from '../../shared/days'
 import type { ViewKit } from '../viewkit'
+import { StepPick } from './browserPick'
 import { ClearableInput } from './clearableInput'
 import { makeDateRange } from './dateRange'
 import { makeErrorBoundary } from './errorBoundary'
@@ -28,8 +30,7 @@ import { makeStatsTiming } from './statsTiming'
 import { makeOverviewCard, type OverviewCardRow } from './overviewCard'
 import { makeOverviewProjects } from './overviewProjects'
 import { makeOverviewSkills } from './overviewSkills'
-import { makeOverviewTally } from './overviewTally'
-import type { TallyCardKind } from './overviewTally'
+import { makeOverviewTally, type TallyCardKind } from './overviewTally'
 import { useLazyMount } from './useLazyMount'
 import { IconGauge, IconSettings } from '../primitives'
 
@@ -42,6 +43,7 @@ const RANGES: readonly OverviewRange[] = ['today', '7d', '30d']
 const SORTS: readonly OverviewSort[] = ['recent', 'tokens', 'context']
 const COVERAGE: readonly OverviewCoverage[] = ['all', 'active', 'archived']
 const METRICS: readonly HeatMetric[] = ['sessions', 'tokens']
+const ALL_DAYS_SCOPE: OverviewScope = {}
 const PICK_FILTER: Record<TallyField, { label: string; clear: string }> = {
   skills: { label: 'node.skillTag', clear: 'ov.list.skillClear' },
   tools: { label: 'ov.list.toolFilter', clear: 'ov.list.toolClear' },
@@ -112,50 +114,37 @@ export function makeOverviewPanel(
     useEffect(() => { setPage(0) }, [preset, custom, coverage, day, query, group, pick, sort])
 
     const currency = activeCurrency()
-    const nowMinute = Math.floor(Date.now() / 60_000) * 60_000
     const nowForCards = Date.now()
     const hostRange = useMemo<HostRange>(() => {
       const window = custom === null ? null : dayRangeWindow(custom)
       return window === null ? preset : { start: window.start, end: window.end }
     }, [custom, preset])
-    const listScope = useMemo<OverviewScope>(() => ({
+    const redBoxScope = useMemo<OverviewScope>(() => ({
       range: hostRange,
       ...(custom === null ? {} : { calendar: custom }),
-      coverage,
       ...(day === null ? {} : { day }),
+    }), [hostRange, custom, day])
+    const listScope = useMemo<OverviewScope>(() => ({
+      ...redBoxScope,
+      coverage,
       ...(group === null ? {} : { group: group === UNGROUPED_KEY ? '__ungrouped__' : group }),
       ...(query.trim() === '' ? {} : { query: query.trim() }),
-    }), [hostRange, custom, coverage, day, group, query])
-    const tallyScope = useMemo<OverviewScope>(() => ({
-      range: hostRange,
-      ...(custom === null ? {} : { calendar: custom }),
-      coverage,
-      ...(day === null ? {} : { day }),
-    }), [hostRange, custom, coverage, day])
-    const summaryScope = listScope
-    const daysScope = useMemo<OverviewScope>(() => ({ coverage }), [coverage])
-    const summaryState = useOverviewSummary(summaryScope, true)
-    const daysState = useOverviewDays(daysScope, true)
-    const pageState = useOverviewPage({
-      part: 'page',
-      scope: listScope,
-      sort,
-      page,
-      ...(pick === null ? {} : { pick }),
-    }, true)
-    const skillsState = useOverviewTally({ part: 'tally', scope: tallyScope, tally: 'skills' }, bodyMounted)
-    const toolsState = useOverviewTally({ part: 'tally', scope: tallyScope, tally: 'tools' }, bodyMounted)
-    const cmdsState = useOverviewTally({ part: 'tally', scope: tallyScope, tally: 'cmds' }, bodyMounted)
-    const projectsState = useOverviewProjects({ part: 'projects', scope: tallyScope }, bodyMounted)
+    }), [redBoxScope, coverage, group, query])
+    const summaryState = useOverviewSummary(redBoxScope, true)
+    const daysState = useOverviewDays(ALL_DAYS_SCOPE, true)
+    const hostToday = daysState.data?.today ?? todayKey()
+    const pageState = useOverviewPage({ part: 'page', scope: listScope, sort, page, ...(pick === null ? {} : { pick }) }, true)
+    const skillsState = useOverviewTally({ part: 'tally', tally: 'skills' }, bodyMounted)
+    const toolsState = useOverviewTally({ part: 'tally', tally: 'tools' }, bodyMounted)
+    const cmdsState = useOverviewTally({ part: 'tally', tally: 'cmds' }, bodyMounted)
+    const projectsState = useOverviewProjects({ part: 'projects' }, bodyMounted)
     const summary: OverviewSummary | null = summaryState.data?.summary ?? null
-    const fallbackWindow = (custom !== null ? dayRangeWindow(custom) : null) ?? rangeWindowOf(preset, nowMinute)
     const summaryFresh = summary !== null && !summaryState.stale
-    const spanFrom = (summaryFresh ? summary.window?.from : undefined) ?? dayKeyOf(fallbackWindow.start)
-    const spanTo = (summaryFresh ? summary.window?.to : undefined) ?? dayKeyOf(fallbackWindow.end ?? nowMinute)
-    const span = spanFrom !== null && spanTo !== null ? { from: spanFrom, to: spanTo } : null
-    const shownCoverageRef = useRef<OverviewCoverage>(coverage)
-    if (!summaryState.stale) shownCoverageRef.current = coverage
-    const shownCoverage = shownCoverageRef.current
+    const fallbackFrom = custom !== null ? custom.from : shiftDayKey(hostToday, -daysBackOf(preset))
+    const fallbackTo = custom !== null ? custom.to : hostToday
+    const spanFrom = (summaryFresh ? summary.window?.from : undefined) ?? fallbackFrom
+    const spanTo = (summaryFresh ? summary.window?.to : undefined) ?? fallbackTo
+    const span = spanFrom !== null ? { from: spanFrom, to: spanTo } : null
     const backfill = summaryState.coverage
     const fold = foldStateOf(backfill)
     const unreadable = backfill?.unreadable ?? 0
@@ -223,6 +212,7 @@ export function makeOverviewPanel(
     const toolStats = useMemo(() => [...(toolsState.data?.tally.stats ?? [])], [toolsState.data])
     const commandStats = useMemo(() => [...(cmdsState.data?.tally.stats ?? [])], [cmdsState.data])
     const projectStats = useMemo(() => [...(projectsState.data?.projects ?? [])], [projectsState.data])
+    const series = summary?.series ?? null
     const tallyCards: readonly { kind: TallyCardKind; field: TallyField; stats: TallyStat[] }[] = [
       { kind: 'tool', field: 'tools', stats: toolStats },
       { kind: 'command', field: 'cmds', stats: commandStats },
@@ -234,22 +224,19 @@ export function makeOverviewPanel(
     const pickPreset = (range: OverviewRange): void => {
       setPicked(range)
       setCustom(null)
+      setDay(null)
       const state = settings.store.getSnapshot()
       if (state.status === 'ready' && state.writable) settings.set('defaultOverviewRange', range)
     }
     const openOne = (id: string): void => {
       openSessionVia(ctx, id)
     }
-    const sessionsLabel = shownCoverage === 'archived' ? t('ov.kpi.archived') : shownCoverage === 'active' ? t('ov.kpi.sessions') : t('ov.kpi.allSessions')
-    const sessionsSub = summary === null
-      ? '—'
-      : shownCoverage === 'all'
-        ? t('ov.kpi.inclArchived', { n: summary.archivedScoped })
-        : t('ov.kpi.ofTotal', { n: summary.sessionsTotal })
+    const sessionsLabel = t('ov.kpi.allSessions')
+    const sessionsSub = summary === null ? '—' : t('ov.kpi.inclArchived', { n: summary.archivedScoped })
 
     return (
       <section
-        className={'lc-ov-page' + (busy ? ' lc-ov-busy' : '')}
+        className={`lc-ov-page${busy ? ' lc-ov-busy' : ''}`}
         aria-label={t('ov.title')}
         aria-busy={busy || undefined}
         {...zoneProps}
@@ -278,11 +265,16 @@ export function makeOverviewPanel(
                 )
               )}
               <div className="lc-ov-headctl">
+                {day !== null && (
+                  <button type="button" className="lc-ov-day-chip" title={t('ov.list.dayClear')} onClick={() => { setDay(null) }}>
+                    {t('ov.list.dayFilter', { day })} ×
+                  </button>
+                )}
                 <DateRange
                   value={span}
                   picked={custom !== null}
-                  onChange={(next) => { setCustom(next) }}
-                  today={todayKey()}
+                  onChange={(next) => { setCustom(next); setDay(null) }}
+                  today={hostToday}
                   locale={activeLocale()}
                 />
                 <div className="lc-gran lc-ov-range" role="group" aria-label={t('ov.range.label')}>
@@ -290,10 +282,10 @@ export function makeOverviewPanel(
                     <button
                       key={r}
                       type="button"
-                      className={'lc-gran-btn' + (custom === null && preset === r ? ' lc-gran-on' : '')}
+                      className={`lc-gran-btn${custom === null && preset === r ? ' lc-gran-on' : ''}`}
                       aria-pressed={custom === null && preset === r}
                       onClick={() => { pickPreset(r) }}
-                    >{t('ov.range.' + r)}</button>
+                    >{t(`ov.range.${r}`)}</button>
                   ))}
                 </div>
               </div>
@@ -322,7 +314,7 @@ export function makeOverviewPanel(
                     </div>
                     <div className="lc-stat lc-ov-kpi">
                       <span className="lc-stat-label">{t('stats.cacheHit')}</span>
-                      <span className="lc-stat-value">{summary === null || summary.cacheHit === null ? '—' : summary.cacheHit + '%'}</span>
+                      <span className="lc-stat-value">{summary === null || summary.cacheHit === null ? '—' : `${summary.cacheHit}%`}</span>
                       <span className="lc-stat-sub">{summary === null ? '—' : t('ov.kpi.sessionsSub', { n: summary.usageSessions })}</span>
                     </div>
                     <div className="lc-stat lc-ov-kpi">
@@ -332,11 +324,11 @@ export function makeOverviewPanel(
                     </div>
                     <div className="lc-stat lc-ov-kpi">
                       <span className="lc-stat-label">{t('timing.total')}</span>
-                      <span className="lc-stat-value">{summary === null ? '—' : fmtDuration(summary.windowTiming.wallMs)}</span>
+                      <span className="lc-stat-value">{summary === null ? '—' : fmtDuration(summary.windowTiming.activeMs)}</span>
                       <span className="lc-stat-sub">{summary === null ? '—' : t('ov.kpi.wallSub', { n: fmt(summary.windowTiming.calls) })}</span>
                     </div>
                   </div>
-                  <OverviewUsage days={days} currency={currency} today={todayKey()} pending={daysLoading} />
+                  <OverviewUsage series={series} currency={currency} pending={summaryLoading} />
                   <div className="lc-card lc-ov-heat-card">
                     <div className="lc-card-title">
                       <span className="lc-card-title-text">
@@ -350,34 +342,34 @@ export function makeOverviewPanel(
                             <button
                               key={m}
                               type="button"
-                              className={'lc-gran-btn' + (metric === m ? ' lc-gran-on' : '')}
+                              className={`lc-gran-btn${metric === m ? ' lc-gran-on' : ''}`}
                               aria-pressed={metric === m}
                               onClick={() => { setMetric(m) }}
-                            >{t('ov.heat.metric.' + m)}</button>
+                            >{t(`ov.heat.metric.${m}`)}</button>
                           ))}
                         </div>
                       </span>
                     </div>
-                    <Heatmap days={days} metric={metric} selected={day} onSelect={setDay} today={todayKey()} pending={daysLoading} />
+                    <Heatmap days={days} metric={metric} selected={day} onSelect={setDay} today={hostToday} pending={daysLoading} />
                   </div>
                 </div>
                 <div className="lc-ov-stats">
                   <OverviewTokens tokens={tokenParts} pending={summaryLoading} />
-                  <StatsTiming timing={teamTiming} note={t('ov.timing.lifetime')} />
+                  <StatsTiming timing={teamTiming} note={t('ov.timing.range')} />
                 </div>
                 <div className="lc-ov-body" ref={bodyRef}>
                   {bodyMounted ? (<>
                     <div className="lc-ov-tiles">
                       <OverviewProjects
                         stats={projectStats}
-                        day={day}
+                        scope={t('ov.scope.lifetime')}
                         selected={group}
                         onSelect={setGroup}
                         pending={awaitingValueOf(projectsState)}
                       />
                       <OverviewSkills
                         stats={skillStats}
-                        day={day}
+                        scope={t('ov.scope.lifetime')}
                         selected={pick !== null && pick.field === 'skills' ? pick.name : null}
                         onSelect={(name) => { setPick(name === null ? null : { field: 'skills', name }) }}
                         catalog={catalog}
@@ -388,7 +380,7 @@ export function makeOverviewPanel(
                           key={card.kind}
                           kind={card.kind}
                           stats={card.stats}
-                          day={day}
+                          scope={t('ov.scope.lifetime')}
                           selected={pick !== null && pick.field === card.field ? pick.name : null}
                           onSelect={(name) => { setPick(name === null ? null : { field: card.field, name }) }}
                           pending={card.kind === 'tool' ? awaitingValueOf(toolsState) : awaitingValueOf(cmdsState)}
@@ -400,11 +392,6 @@ export function makeOverviewPanel(
                       <div className="lc-ov-list-head">
                         <span className="lc-ov-list-title">{t('ov.list.title')}</span>
                         <span className="lc-ov-list-count">{listTotal}</span>
-                        {day !== null && (
-                          <button type="button" className="lc-ov-day-chip" title={t('ov.list.dayClear')} onClick={() => { setDay(null) }}>
-                            {t('ov.list.dayFilter', { day })} ×
-                          </button>
-                        )}
                         {pick !== null && (
                           <button type="button" className="lc-ov-day-chip" title={t(PICK_FILTER[pick.field].clear)} onClick={() => { setPick(null) }}>
                             {t(PICK_FILTER[pick.field].label, { name: pick.name })} ×
@@ -418,25 +405,21 @@ export function makeOverviewPanel(
                           clearLabel={t('field.clear')}
                           onChange={setQuery}
                         />
-                        <select
-                          className="lc-ov-cover"
+                        <StepPick
                           value={coverage}
-                          aria-label={t('ov.cover.label')}
-                          onChange={(ev) => { setCoverage(ev.target.value as OverviewCoverage) }}
-                        >
-                          {COVERAGE.map(c => (
-                            <option key={c} value={c}>{t('ov.cover.' + c)}</option>
-                          ))}
-                        </select>
+                          options={COVERAGE.map(c => ({ value: c, label: t(`ov.cover.${c}`) }))}
+                          ariaLabel={t('ov.cover.label')}
+                          onChange={(next) => { setCoverage(next as OverviewCoverage) }}
+                        />
                         <div className="lc-gran" role="group" aria-label={t('ov.list.sortLabel')}>
                           {SORTS.map(s => (
                             <button
                               key={s}
                               type="button"
-                              className={'lc-gran-btn' + (sort === s ? ' lc-gran-on' : '')}
+                              className={`lc-gran-btn${sort === s ? ' lc-gran-on' : ''}`}
                               aria-pressed={sort === s}
                               onClick={() => { setSort(s) }}
-                            >{t('ov.list.sort.' + s)}</button>
+                            >{t(`ov.list.sort.${s}`)}</button>
                           ))}
                         </div>
                       </div>
@@ -445,14 +428,14 @@ export function makeOverviewPanel(
                         <div className="lc-ov-groups" role="group" aria-label={t('ov.group.label')}>
                           <button
                             type="button"
-                            className={'lc-ov-chip' + (group === null ? ' lc-ov-chip-on' : '')}
+                            className={`lc-ov-chip${group === null ? ' lc-ov-chip-on' : ''}`}
                             onClick={() => { setGroup(null) }}
                           >{t('ov.group.all')}<span className="lc-ov-chip-n">{scopeTotal}</span></button>
                           {chips.map(c => (
                             <button
                               key={c.key}
                               type="button"
-                              className={'lc-ov-chip' + (group === c.key ? ' lc-ov-chip-on' : '')}
+                              className={`lc-ov-chip${group === c.key ? ' lc-ov-chip-on' : ''}`}
                               onClick={() => { setGroup(group === c.key ? null : c.key) }}
                             >{c.key === UNGROUPED_KEY ? t('ov.group.ungrouped') : c.key}<span className="lc-ov-chip-n">{c.count}</span></button>
                           ))}

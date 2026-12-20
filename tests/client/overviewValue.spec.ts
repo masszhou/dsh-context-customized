@@ -45,7 +45,11 @@ describe('overviewValueOf', () => {
         cacheHit: '33.33',
         tokenParts: [{ key: 'system', value: 100 }, { key: 'tools', value: 20 }],
         timing: { wallMs: 1000, ttftMs: 0, genMs: 0, calls: 2, toolsMs: 0, toolCalls: 0, tools: {} },
-        windowTiming: { calls: 2, toolCalls: 0, toolsMs: 0, wallMs: 1000 },
+        series: [
+          { from: '2026-09-15', to: '2026-09-15', tokens: 1000, costUsd: 0.3 },
+          { from: '2026-09-16', to: '2026-09-16', tokens: 800, costUsd: 0.2 },
+        ],
+        windowTiming: { calls: 2, toolCalls: 0, toolsMs: 0, activeMs: 1000 },
         coverage: BASE_COVERAGE,
       },
     })
@@ -61,7 +65,8 @@ describe('overviewValueOf', () => {
         costUsd: null,
         costSessions: 0,
         usageSessions: 0,
-        windowTiming: { calls: 0, toolCalls: 0, toolsMs: 0, wallMs: 0 },
+        series: [],
+        windowTiming: { calls: 0, toolCalls: 0, toolsMs: 0, activeMs: 0 },
         coverage: BASE_COVERAGE,
       },
     }))
@@ -88,6 +93,14 @@ describe('overviewValueOf', () => {
     assert.equal(nonListParts.summary.tokenParts, null, 'a non-list tokenParts reads absent')
   })
 
+  test('keeps unpriced buckets and drops malformed ones in the requested range', () => {
+    const bucket = { from: '2026-09-16', to: '2026-09-16', tokens: 42, costUsd: null }
+    const series = [null, {}, { ...bucket, to: null }, { ...bucket, tokens: -1 }, { ...bucket, costUsd: 'free' }, bucket]
+    const decoded = overviewValueOf(summaryValue({ summary: summaryRaw({ series }) }))
+    assert.ok(decoded !== null && 'summary' in decoded)
+    assert.deepEqual(decoded.summary.series, [bucket])
+  })
+
   test('hostile summary fields reject the whole summary part', () => {
     const cases: [string, Record<string, unknown>][] = [
       ['sessions', { sessions: '2' }],
@@ -98,11 +111,12 @@ describe('overviewValueOf', () => {
       ['costSessions', { costSessions: null }],
       ['usageSessions', { usageSessions: '1' }],
       ['costUsd', { costUsd: 'free' }],
+      ['series absent', { series: undefined }],
       ['windowTiming absent', { windowTiming: undefined }],
-      ['windowTiming calls', { windowTiming: { calls: '1', toolCalls: 0, toolsMs: 0, wallMs: 0 } }],
-      ['windowTiming toolCalls', { windowTiming: { calls: 0, toolCalls: -1, toolsMs: 0, wallMs: 0 } }],
-      ['windowTiming toolsMs', { windowTiming: { calls: 0, toolCalls: 0, toolsMs: '1', wallMs: 0 } }],
-      ['windowTiming wallMs', { windowTiming: { calls: 0, toolCalls: 0, toolsMs: 0, wallMs: -1 } }],
+      ['windowTiming calls', { windowTiming: { calls: '1', toolCalls: 0, toolsMs: 0, activeMs: 0 } }],
+      ['windowTiming toolCalls', { windowTiming: { calls: 0, toolCalls: -1, toolsMs: 0, activeMs: 0 } }],
+      ['windowTiming toolsMs', { windowTiming: { calls: 0, toolCalls: 0, toolsMs: '1', activeMs: 0 } }],
+      ['windowTiming activeMs', { windowTiming: { calls: 0, toolCalls: 0, toolsMs: 0, activeMs: -1 } }],
       ['coverage absent', { coverage: undefined }],
       ['coverage complete', { coverage: { ...BASE_COVERAGE, complete: 'yes' } }],
       ['coverage running', { coverage: { ...BASE_COVERAGE, running: 1 } }],

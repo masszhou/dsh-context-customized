@@ -1,4 +1,5 @@
-import type { Category, ContextEventRecord, FileOpRecord, RequestRecord, SlimRequestRecord, SurfaceNode, SystemPromptNode, TimingSpan } from '../shared/types'
+import type { ContextEventRecord, FileOpRecord, RequestRecord, SlimRequestRecord, SurfaceNode, TimingSpan } from '../shared/types'
+import { dayKeyOf } from '../shared/days'
 import { estimateSystemContent } from '../shared/estimate'
 import type { FoldBounds } from './config'
 import {
@@ -12,9 +13,8 @@ import {
   injectionSourceName,
   isInjection,
   toolCallNames,
-  type MessageSource,
 } from './pricing'
-import { deriveEventMessage } from '@deepseek-ai/dsh-session'
+import { deriveEventMessage, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { firstTokenTimeOfStream, replaceRangeOf, streamTimingOf, type DecodeSpan } from './logShapes'
 import { opBearingTool, opsOfCall, parseCallArgs, rawArgsNeeded } from '../shared/fileOps'
 import { commandArgsOf, commandArgsRecordOf, commandProgramsOf, commandTool, markersOfText, outcomeOfMarkers } from '../shared/commands'
@@ -30,46 +30,16 @@ import {
   setCommand,
   tallyRun,
 } from './foldCommands'
-import { TALLY_NAME_CHARS_MAX, TALLY_NAMES_MAX, countCompaction, countInject, countModelSwitch, countStep, countTurnRuns, noteCommandCall, noteSkillName, noteTurn, pushEvent, slimSurfaceNode, trimState, type CommandStateRecord, type TimelineEvent, type TimelineState } from './foldState'
-import { agentOfInjection, applyCatalogEvent, messageOf, skillNameOf, type MessageLike } from './foldInjections'
+import { TALLY_NAME_CHARS_MAX, TALLY_NAMES_MAX, countCompaction, countInject, countModelSwitch, countStep, countTurnRuns, currentContextOf, noteCommandCall, noteSkillName, noteTurn, pushEvent, slimSurfaceNode, trimState, type CommandStateRecord, type TimelineEvent, type TimelineState } from './foldState'
+import { agentOfInjection, applyCatalogEvent, categoryOf, messageOf, skillNameOf, type MessageLike } from './foldInjections'
 import { applyWorkflowEvent, askRecordOf } from './foldWorkflow'
+import { cuaBoundaryToMark, markCuaBoundary } from './foldCua'
 import { accumulateCost, addDecodeSpan, addOutputSpeed, bumpToolTotals, carveWindows, durOf, ensureTiming, idleGapWindows, mergeWindows, tokenCountOf, type UsageLike } from './foldMetering'
-
-function categoryOf(type: string, message: { source?: MessageSource } | undefined): Category {
-  if (type === 'assistant/message') return 'assistant'
-  if (type === 'tool/result') return 'tool'
-  if (type === 'developer/message') return 'inject'
-  const kind = message?.source?.kind
-  if (kind === 'skill-invocation' || kind === 'skill-catalog') return 'skill'
-  if (isInjection(message?.source)) return 'inject'
-  return 'user'
-}
+import { dropSystems, pushSystem, systemMetadataOf, systemPositionOf } from './foldSystems'
+import { addCallTimingDay, addDecodeTimingDay, addRequestTokens, addStepTimingDay, addToolRunTimingDay, type RequestTokenUsage } from './requestLedger'
 
 function bumpDetailRev(st: TimelineState): void {
   st.detailRev = (st.detailRev ?? 0) + 1
-}
-
-function sumSystemTokens(systems: readonly SystemPromptNode[]): number {
-  let tokens = 0
-  for (const system of systems) tokens += system.tokens
-  return tokens
-}
-
-function dropSystems(st: TimelineState, keep: (node: SystemPromptNode) => boolean): number {
-  const systems = st.systems
-  if (systems === undefined || systems.length === 0) return 0
-  const kept = systems.filter(keep)
-  if (kept.length === systems.length) return 0
-  const keptTokens = sumSystemTokens(kept)
-  const dropped = sumSystemTokens(systems) - keptTokens
-  st.systems = kept
-  st.systemTokens = keptTokens
-  return dropped
-}
-
-function pushSystem(st: TimelineState, node: SystemPromptNode): void {
-  st.systems = [...(st.systems ?? []), node]
-  st.systemTokens += node.tokens
 }
 
 const PENDING_CODE_OPS_MAX = 200
@@ -103,7 +73,7 @@ function tallyName(map: Record<string, number> | undefined, name: string): Recor
   const key = name.length > TALLY_NAME_CHARS_MAX ? name.slice(0, TALLY_NAME_CHARS_MAX) : name
   const next = { ...(map ?? {}) }
   if (!Object.hasOwn(next, key) && Object.keys(next).length >= TALLY_NAMES_MAX) return undefined
-  next[key] = (next[key] ?? 0) + 1
+  next[key] = (Object.hasOwn(next, key) ? next[key] : 0) + 1
   return next
 }
 
@@ -215,11 +185,13 @@ function applySurface(
         timing.toolsMs += dur
         timing.toolCalls += 1
         bumpToolTotals(timing, toolEntry.name, dur)
+        const day = toolEntry.day ?? dayKeyOf(st.stepStart?.time ?? toolEntry.start)
+        if (day !== null) st.timingDays = addToolRunTimingDay(st.timingDays, day, dur)
       }
       if (st.stepStart !== undefined) st.stepSpans = [...(st.stepSpans ?? []), { kind: 'tools', start: toolEntry.start, end: ev.time }]
     }
     if (typeof srcId === 'string') {
-      const kept: Record<string, { name: string; start: number; argsRaw?: string; transport?: true }> = {}
+      const kept: Record<string, { name: string; start: number; day?: string; argsRaw?: string; transport?: true }> = {}
       for (const k in st.callNames) {
         if (k !== srcId) kept[k] = st.callNames[k]
       }
@@ -251,7 +223,7 @@ function applySurface(
     if (Array.isArray(shadowedSeqs) && shadowedSeqs.length > 0) {
       const claimedSeqs = new Set(shadowedSeqs)
       const { removed, insertAt } = removeSurfaceSeqs(st, claimedSeqs, ev.seq, bounds)
-      const droppedSystemTokens = dropSystems(st, n => !claimedSeqs.has(n.seq))
+      const droppedSystemTokens = dropSystems(st, n => !claimedSeqs.has(n.seq), ev.seq)
       st.sums[cat] += node.tokens
       applyLiveSubsets(st, node, 1)
       st.surface.splice(insertAt, 0, surfaceNodeOf(node, bounds))
@@ -378,14 +350,19 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         delete s.pendingShadowEventSeq
         const op = replaceRangeOf(event.surfaceOp)
         if (op !== null) {
-          dropSystems(s, n => n.seq < op.start || n.seq > op.end)
+          dropSystems(s, n => n.seq < op.start || n.seq > op.end, event.seq)
           const claimed = new Set<number>()
           for (const n of s.surface) {
             if (n.seq >= op.start && n.seq <= op.end) claimed.add(n.seq)
           }
           if (removeSurfaceSeqs(s, claimed, event.seq, bounds).removed.length > 0) bumpDetailRev(s)
         }
-        pushSystem(s, { seq: event.seq, time: event.time, tokens: estimateSystemContent(messageOf(data)?.content) })
+        pushSystem(s, {
+          seq: event.seq,
+          time: event.time,
+          tokens: estimateSystemContent(messageOf(data)?.content),
+          ...systemMetadataOf(event as SessionEvent<'system/message'>, op === null ? event.seq : systemPositionOf(s, op.start)),
+        })
         break
       }
       case 'request/context': {
@@ -406,15 +383,18 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         if (data && typeof data.callId === 'string' && typeof data.name === 'string') {
           const cmdTool = commandTool(data.name)
           const ask = data.name === ASK_USER_TOOL ? askRecordOf(event.seq, event.time, data) : undefined
+          const cuaBoundary = cuaBoundaryToMark(state, data.name)
           const keys: CloneKey[] = cmdTool === null ? ['callNames'] : ['callNames', 'commands']
-          if (ask !== undefined) keys.push('events')
+          if (ask !== undefined || cuaBoundary !== null) keys.push('events')
           if (cmdTool !== null && bounds.headOnly === true) keys.push('commandCalls')
           const s = ensure(keys)
           const argsRaw = bounds.headOnly === true || !rawArgsNeeded(data.name) ? undefined : argsRawOf(data.arguments)
           if (data.callId !== '__proto__') {
+            const day = dayKeyOf(state.stepStart?.time ?? event.time)
             s.callNames[data.callId] = {
               name: data.name,
               start: event.time,
+              ...(day === null ? {} : { day }),
               ...(argsRaw !== undefined ? { argsRaw } : {}),
             }
           }
@@ -440,6 +420,7 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
             pushEvent(s, ask)
             bumpDetailRev(s)
           }
+          if (cuaBoundary !== null) markCuaBoundary(s, cuaBoundary, event.seq, event.time)
         }
         break
       }
@@ -545,13 +526,16 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
           err: data?.isError === true,
         })
         const skill = name === 'skill' && data?.isError !== true ? dispatchedSkillOf(data) : ''
-        const s = ensure(['timing'])
+        const cuaBoundary = cuaBoundaryToMark(state, name)
+        const s = ensure(cuaBoundary !== null ? ['timing', 'events'] : ['timing'])
         if (start !== undefined && starts !== undefined && typeof subCallId === 'string') {
           const timing = ensureTiming(s)
           const dur = durOf(start, event.time)
           timing.toolsMs += dur
           timing.toolCalls += 1
           bumpToolTotals(timing, name, dur)
+          const day = state.callNames[rootCallId]?.day ?? dayKeyOf(start)
+          if (day !== null) s.timingDays = addToolRunTimingDay(s.timingDays, day, dur)
           const kept = Object.fromEntries(Object.entries(starts).filter(([id]) => id !== subCallId))
           if (Object.keys(kept).length > 0) s.pendingCodeStarts = kept
           else delete s.pendingCodeStarts
@@ -564,11 +548,7 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
           const texts = resultTextsOf(data?.content)
           const markers = markersOfText(texts.at(-1) ?? '')
           const isError = data?.isError === true
-          const next: CommandStateRecord = {
-            ...prev,
-            ...resultPatchOf(texts, markers),
-            err: isError,
-          }
+          const next: CommandStateRecord = { ...prev, ...resultPatchOf(texts, markers), err: isError }
           if (markers.backgroundAck === true) {
             next.background = true
             if (prev.background !== true) bumpBg(s)
@@ -584,6 +564,7 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
           list[cmdIndex] = next
           s.pendingCodeCmds = { ...state.pendingCodeCmds, [rootCallId]: list }
         }
+        if (cuaBoundary !== null) markCuaBoundary(s, cuaBoundary, event.seq, event.time)
         break
       }
       case 'assistant/attempt': {
@@ -611,7 +592,8 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         if (start === undefined) return state
         const s = ensure(state.stepRequestSeq !== undefined ? ['timing', 'requests'] : ['timing'])
         const timing = ensureTiming(s)
-        timing.wallMs += durOf(start.time, event.time)
+        const wallMs = durOf(start.time, event.time)
+        timing.wallMs += wallMs
         const waits: { start: number; end: number }[] = [...(state.stepWaits ?? [])]
         for (const id in state.stepApprovals) waits.push({ start: state.stepApprovals[id], end: event.time })
         waits.sort((a, b) => (a.start - b.start) || (a.end - b.end))
@@ -657,6 +639,8 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         }
         if (timing.toolBusyMs !== undefined) timing.toolBusyMs += toolBusyMs
         if (idleMs > 0) timing.idleMs = (timing.idleMs ?? 0) + idleMs
+        const day = dayKeyOf(start.time)
+        if (day !== null) s.timingDays = addStepTimingDay(s.timingDays, day, { wallMs, toolBusyMs, idleMs })
         delete s.stepStart
         delete s.stepSpans
         delete s.stepWaits
@@ -750,7 +734,7 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         bumpDetailRev(s)
         const node = applySurface(s, event, event.type, toolMsg, bounds)
         if (node.tool === ASK_USER_TOOL) s.humanInputs = (s.humanInputs ?? 0) + 1
-        if (pendingEntry !== undefined && pendingEntry.name === ASK_USER_TOOL && state.stepStart !== undefined) {
+        if (pendingEntry?.name === ASK_USER_TOOL && state.stepStart !== undefined) {
           s.stepWaits = [...(state.stepWaits ?? []), { start: pendingEntry.start, end: event.time }]
         }
         if (pendingEntry !== undefined) {
@@ -772,12 +756,7 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
               const texts = resultTextsOf(toolMsg?.content)
               const markers = markersOfText(texts.at(-1) ?? '')
               const isError = toolMsg?.isError === true
-              const next: CommandStateRecord = {
-                ...prev,
-                ...resultPatchOf(texts, markers),
-                resultSeq: event.seq,
-                err: isError,
-              }
+              const next: CommandStateRecord = { ...prev, ...resultPatchOf(texts, markers), resultSeq: event.seq, err: isError }
               if (markers.exit !== undefined) delete next.exitInferred
               const metaCwd = (data?.meta as { cwd?: unknown } | null | undefined)?.cwd
               if (typeof metaCwd === 'string' && metaCwd !== '') next.cwd = metaCwd
@@ -829,7 +808,7 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
           const name = skillNameOf(toolMsg)
           if (name !== '') {
             node.skill = name
-            if (node.tool === undefined) node.tool = 'skill'
+            node.tool ??= 'skill'
             s.sums.tool -= node.tokens
             node.cat = 'skill'
             s.sums.skill += node.tokens
@@ -871,23 +850,21 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         if (data && typeof data.step === 'number') record.step = data.step
         if (state.stepStart !== undefined) s.stepRequestSeq = record.seq
         let output: number | null = null
+        let usageIn: RequestTokenUsage | null = null
         if (usage !== null && typeof usage === 'object') {
           const input = tokenCountOf(usage.inputTokens)
           const cacheRead = tokenCountOf(usage.cacheReadTokens)
           const cacheWrite = tokenCountOf(usage.cacheWriteTokens)
           output = tokenCountOf(usage.outputTokens)
           if (input !== null || cacheRead !== null || cacheWrite !== null || output !== null) {
-            record.prompt = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
+            const buckets = { uncached: input ?? 0, cacheRead: cacheRead ?? 0, cacheWrite: cacheWrite ?? 0, output: output ?? 0 }
+            usageIn = buckets
+            record.prompt = buckets.uncached + buckets.cacheRead + buckets.cacheWrite
             if (full !== null) {
               if (cacheRead !== null) full.cacheRead = cacheRead
               if (output !== null) full.output = output
             }
-            accumulateCost(s, event.time, {
-              uncached: input ?? 0,
-              cacheRead: cacheRead ?? 0,
-              cacheWrite: cacheWrite ?? 0,
-              output: output ?? 0,
-            })
+            accumulateCost(s, event.time, buckets)
           }
         }
         s.requests.push(record)
@@ -900,13 +877,16 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         noteTurn(s, record.turn)
         const timing = ensureTiming(s)
         timing.calls += 1
+        const ledgerDay = dayKeyOf(state.stepStart?.time ?? event.time)
+        if (ledgerDay !== null) s.timingDays = addCallTimingDay(s.timingDays, ledgerDay)
         const stepStart = state.stepStart
         if (stepStart !== undefined) {
           const streamTiming = streamTimingOf(data?.stream, event.time)
           const firstToken = stepStart.firstToken ?? streamTiming.firstToken
           if (firstToken !== undefined) {
             const genMs = durOf(firstToken, event.time)
-            timing.ttftMs += durOf(stepStart.time, firstToken)
+            const ttftMs = durOf(stepStart.time, firstToken)
+            timing.ttftMs += ttftMs
             timing.genMs += genMs
             const decodeSpans: DecodeSpan[] = []
             let opened = false
@@ -926,9 +906,14 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
               ...decodeSpans,
             ]
             if (output !== null) addOutputSpeed(timing, full, output, genMs)
-            for (const span of decodeSpans) addDecodeSpan(timing, span.kind, durOf(span.start, span.end))
+            const decoded = decodeSpans.map(span => ({ kind: span.kind, ms: durOf(span.start, span.end) }))
+            for (const span of decoded) addDecodeSpan(timing, span.kind, span.ms)
+            if (ledgerDay !== null) {
+              s.timingDays = addDecodeTimingDay(s.timingDays, ledgerDay, { ttftMs, genMs, outputTokens: output, spans: decoded })
+            }
           }
         }
+        const currentBefore = currentContextOf(state)
         const asstMsg = deriveEventMessage(event as never) as MessageLike | null
         const asstNode = applySurface(s, event, event.type, asstMsg, bounds)
         if (asstNode.text !== undefined) s.answers = (s.answers ?? 0) + 1
@@ -941,6 +926,9 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         if (generatedAnswers > 0) s.generatedAnswerTokens = (s.generatedAnswerTokens ?? 0) + generatedAnswers
         const generatedCalls = asstNode.callTokens ?? 0
         if (generatedCalls > 0) s.generatedCallTokens = (s.generatedCallTokens ?? 0) + generatedCalls
+        if (usageIn !== null && ledgerDay !== null) s.tokenDays = addRequestTokens(s.tokenDays, ledgerDay, currentBefore, usageIn, {
+          reasoning: generated, answers: generatedAnswers, calls: generatedCalls,
+        })
         break
       }
       case 'session/end-seed': {
@@ -950,6 +938,8 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
         delete s.generatedReasoning
         delete s.generatedAnswerTokens
         delete s.generatedCallTokens
+        delete s.timingDays
+        delete s.tokenDays
         break
       }
       case 'plan/mode': {
@@ -998,7 +988,6 @@ function applyTimelineEvent(state: TimelineState, event: TimelineEvent, bounds: 
   }
   return state
 }
-
 export { skillNameOf }
 export { createTimelineState, trimToLastTurns, type TimelineEvent, type TimelineState } from './foldState'
 export { addBilledUsage, isBeijingPeak, tokenCountOf, type BilledUsage, type UsageLike } from './foldMetering'

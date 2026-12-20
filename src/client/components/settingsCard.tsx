@@ -13,7 +13,7 @@ interface SettingsCardProps {
 
 type SettingsSeat = (selector: (state: SettingsState) => SettingsState | undefined) => SettingsState | undefined
 
-const NO_SETTINGS: SettingsSeat = () => undefined
+const NO_SETTINGS: SettingsSeat = () => {}
 
 interface PrefRowProps {
   label: string
@@ -184,6 +184,8 @@ function PreferenceRows(props: { t: Translate; state: SettingsState; set?: Setti
           onPick={(id) => { set?.('insightsEntry', id) }} />
         <ShowHideRow t={t} label={t('settings.fleetTab')} value={state.fleetTab} disabled={disabled}
           onPick={(id) => { set?.('fleetTab', id) }} />
+        <ShowHideRow t={t} label={t('settings.sessionPanelCard')} value={state.sessionPanelCard} disabled={disabled}
+          onPick={(id) => { set?.('sessionPanelCard', id) }} />
       </Group>
       <Group title={t('settings.group.view')}>
         <PrefRow
@@ -216,6 +218,18 @@ function PreferenceRows(props: { t: Translate; state: SettingsState; set?: Setti
             { id: 'delta', label: t('gran.delta') },
           ]}
           onPick={(id) => { set?.('defaultTimelineMode', id) }}
+        />
+        <PrefRow
+          label={t('settings.metric')}
+          value={state.metric}
+          disabled={disabled}
+          options={[
+            { id: 'duration', label: t('timeline.duration') },
+            { id: 'tps', label: t('timeline.tps') },
+            { id: 'cache', label: t('timeline.cacheAxis') },
+            { id: 'none', label: t('timeline.none') },
+          ]}
+          onPick={(id) => { set?.('defaultTimelineMetric', id) }}
         />
         <PrefRow
           label={t('settings.overviewAuto')}

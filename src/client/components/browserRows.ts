@@ -5,8 +5,8 @@ import type { ViewKit } from '../viewkit'
 import type { ConversationNodeLike } from '../services'
 import { attachmentsIn } from '../../shared/attachment'
 import { blockSummaryOf, callNamesOf, callSummaryOf } from '../callSummary'
-import { ROW_KINDS, msgKindsOf, nodeNameOf, reasoningTextOf } from './browserNodes'
-import type { RowKind } from './browserNodes'
+import { ROW_KINDS, msgKindsOf, nodeNameOf, type RowKind } from './browserNodes'
+import { reasoningTextOf } from '../conversationText'
 import { toolErrOf } from './browserToolCard'
 
 export interface NodeRow {
@@ -25,6 +25,7 @@ export function makeNodeRowOf(
   nodeText: (n: SurfaceNode) => string,
   bySeq: ReadonlyMap<number, ConversationNodeLike>,
   openElem: string | null,
+  workspace?: string,
 ): (n: SurfaceNode) => NodeRow {
   const { t } = kit
   return function nodeRowOf(n: SurfaceNode): NodeRow {
@@ -37,27 +38,27 @@ export function makeNodeRowOf(
     if (n.cat === 'tool') {
       tag = n.tool ?? '?'
       tagNames = n.tool !== undefined ? [n.tool] : null
-      preview = callSummaryOf(conv) ?? t('node.toolResult')
+      preview = callSummaryOf(conv, workspace) ?? t('node.toolResult')
     } else if (n.cat === 'skill') {
       tag = n.skill !== undefined ? t('node.skillTag', { name: n.skill }) : formLabelOf(t, n.form)
       preview = (n.skill === undefined && id !== '' ? id : null)
         ?? (n.text !== undefined && n.text !== '' ? n.text : null)
-        ?? callSummaryOf(conv) ?? preview
+        ?? callSummaryOf(conv, workspace) ?? preview
     } else if (n.cat === 'assistant') {
       const names = Array.isArray(n.calls) && n.calls.length > 0 ? n.calls : callNamesOf(conv)
       if (names.length > 0) {
         tag = names.join(' › ')
         tagNames = names
         preview = (n.text !== undefined && n.text !== '' ? n.text : null)
-          ?? blockSummaryOf(conv)
+          ?? blockSummaryOf(conv, workspace)
           ?? t('node.empty')
       } else if (n.text === undefined || n.text === '') {
-        preview = blockSummaryOf(conv) ?? preview
+        preview = blockSummaryOf(conv, workspace) ?? preview
       }
     } else if (n.cat === 'user') {
       const attCount = attachmentsIn(conv?.content).length
       if (attCount > 0 && openElem !== `n${n.seq}`) {
-        tag = t('attach.title') + (attCount > 1 ? ' ×' + String(attCount) : '')
+        tag = t('attach.title') + (attCount > 1 ? ` ×${String(attCount)}` : '')
       }
     } else {
       tag = formLabelOf(t, n.form)
@@ -66,7 +67,7 @@ export function makeNodeRowOf(
       } else if (n.text !== undefined && n.text !== '') {
         preview = n.form === 'snapshot' ? t('node.snapshot') + n.text : n.text
       }
-      if (n.agent !== undefined) preview = preview + ' · ' + n.agent
+      if (n.agent !== undefined) preview = `${preview} · ${n.agent}`
     }
     return {
       n,

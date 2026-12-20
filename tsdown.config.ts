@@ -233,6 +233,8 @@ export default defineConfig([
     deps: {
       neverBundle: isProductionDependency,
       alwaysBundle: (specifier: string) => !isBuiltin(specifier) && !isProductionDependency(specifier),
+      // The single inlined dev dependency stays an allowlist entry, so any further inline fails the build instead of silently growing the artifact.
+      onlyBundle: ['@deepseek-ai/dsh-util-workspace-path'],
     },
   },
   {
@@ -241,6 +243,8 @@ export default defineConfig([
     outDir: 'lib',
     format: 'cjs',
     platform: 'browser',
+    // The cjs format resolves imports against node's conditions; the input override restores the browser entry points this classic script expects.
+    inputOptions: { platform: 'browser' },
     // A classic script the shell loads into its module table, never a Node module: without this, tsdown falls back to engines.node and trips its legacy-CJS warning.
     target: 'es2024',
     // A .d.cts would wrap the banner/footer and break parsing; profiling consumes the bundle's own sourcemap instead.
@@ -253,7 +257,7 @@ export default defineConfig([
       neverBundle: isRequested,
       alwaysBundle: (specifier: string) => !isRequested(specifier),
       // Keeps "everything else inlines" auditable: a dependency that starts being bundled fails the build instead of silently growing the artifact.
-      onlyBundle: ['@deepseek-ai/dsh-util-workspace-path', 'simple-icons'],
+      onlyBundle: ['@deepseek-ai/dsh-util-workspace-path', 'simple-icons', 'diff'],
     },
     // Inlined node-idiom deps read process.env.NODE_ENV or probe import.meta.env(.MODE); without these substitutions the factory throws ReferenceError at boot.
     define: {

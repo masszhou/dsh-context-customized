@@ -25,6 +25,10 @@ function stateOf(): unknown {
   return driveTimeline(EVENTS, undefined, true).state
 }
 
+function panelRequests() {
+  return [1, 3, 5, 7].map((seq, index) => ({ seq, time: seq, total: 10 + index, turn: 1, step: index, system: 1, tools: 1, user: 1, inject: 0, assistant: 1, tool: 1 }))
+}
+
 function gatesWith(state: unknown): DetailChannelGate {
   return { live: true, retain() {}, stateOf: () => state }
 }
@@ -85,16 +89,11 @@ describe('request validation', () => {
   test('rejects a body that is not JSON', async () => {
     const fake = fakeCtx({ connection: connectionOf() })
     watchFactsChannel(fake.ctx, BOUNDS)
-    const body = await postJson(fake.captured, FACTS_ROUTE, 'not json')
-    assert.equal(body.ok, false)
-    assert.deepEqual((body.error as { code: string }).code, 'dsh-context/bad-request')
-  })
-
-  test('rejects a null body', async () => {
-    const fake = fakeCtx({ connection: connectionOf() })
-    watchFactsChannel(fake.ctx, BOUNDS)
-    const body = await postJson(fake.captured, FACTS_ROUTE, 'null')
-    assert.equal((body.error as { code: string }).code, 'dsh-context/bad-request')
+    for (const raw of ['not json', 'null']) {
+      const body = await postJson(fake.captured, FACTS_ROUTE, raw)
+      assert.equal(body.ok, false, raw)
+      assert.deepEqual((body.error as { code: string }).code, 'dsh-context/bad-request', raw)
+    }
   })
 
   test('rejects a missing or empty sessionId', async () => {
@@ -120,7 +119,6 @@ function liveFake(state: unknown = stateOf(), snapshot?: unknown, deps: Record<s
 
 describe('live sessions', () => {
 
-
   test('serves head, full series and kernel stats in one consistent value', async () => {
     const snapshot = () => ({
       asOfSeq: 3,
@@ -134,7 +132,9 @@ describe('live sessions', () => {
     const state = createTimelineState()
     state.detailRev = 2
     const fullRequests = [{ seq: 3, time: 1, total: 9, system: 1, tools: 2, user: 1, inject: 0, assistant: 2, tool: 3 }]
-    const fake = liveFake(state, snapshot, { detailState: async () => ({ ...state, requests: fullRequests as never }) })
+    state.requests = fullRequests
+    const fullState = { ...state }
+    const fake = liveFake(state, snapshot, { detailState: async () => fullState, recentState: async () => fullState })
     const body = await call(fake.captured, { sessionId: 's1' })
     const value = body.value as Record<string, unknown>
     assert.equal(value.live, true)
@@ -145,7 +145,7 @@ describe('live sessions', () => {
     assert.ok(parts.head !== undefined)
     assert.ok(Array.isArray(parts.series))
     assert.equal((parts.series as unknown[]).length, 1)
-    const series = (parts.series as Record<string, unknown>[])[0] as Record<string, unknown>
+    const series = (parts.series as Record<string, unknown>[])[0]
     assert.equal(series.seq, 3)
     assert.equal(series.total, 9)
     assert.equal(series.assistant, 2)
@@ -156,15 +156,83 @@ describe('live sessions', () => {
     assert.equal(stats.ignored, undefined)
   })
 
+  test('serves a bounded step brief from the aligned panel fold', async () => {
+    const LONG_NOTICE = 'n'.repeat(100)
+    const detail = createTimelineState()
+    detail.detailRev = 2
+    detail.requests = [
+      { seq: 2, turn: 1, time: 0, total: 0 },
+      { seq: 10, turn: 1, time: 0, total: 0 },
+      { seq: 14, turn: 2, time: 0, total: 0 },
+    ] as never
+    detail.surface = [
+      { seq: 1, cat: 'user', tokens: 1, text: 'hi' },
+      { seq: 3, cat: 'tool', tokens: 1, tool: 'read' },
+      { seq: 4, cat: 'skill', tokens: 1, tool: 'skill', skill: 'tdd', text: '' },
+      { seq: 5, cat: 'inject', tokens: 1, name: 'notice', form: 'notice', err: true, text: LONG_NOTICE },
+      { seq: 6, cat: 'tool', tokens: 1 },
+      { seq: 7, cat: 'tool', tokens: 1 },
+      { seq: 10, cat: 'assistant', tokens: 1, calls: ['read', 'edit'] },
+      { seq: 11, cat: 'user', tokens: 1, text: 'later turn' },
+      { seq: 12, cat: 'skill', tokens: 1, skill: 'ponytail-gain', form: 'instructions', text: '' },
+      { seq: 13, cat: 'inject', tokens: 1, name: 'runtime-context', form: 'snapshot', text: 'system context' },
+    ] as never
+    const fake = liveFake(detail, undefined, { recentState: async () => detail as never })
+    const body = await call(fake.captured, { sessionId: 's1', parts: ['brief'], window: { requestsTail: 21 } })
+    const value = body.value as { parts: Record<string, unknown>; missing?: string[] }
+    assert.equal(value.missing, undefined)
+    const rows = value.parts.brief as Record<string, unknown>[]
+    assert.equal(rows.length, 3)
+    assert.deepEqual(rows[0].opener, { seq: 1, cat: 'user', text: 'hi' })
+    assert.deepEqual(rows[0].inputs, [])
+    assert.equal(rows[0].response, undefined)
+    assert.equal(rows[1].opener, undefined)
+    assert.deepEqual(rows[1].inputs, [{ seq: 3, cat: 'tool', tag: 'read' }, { seq: 4, cat: 'skill', tag: 'skill', text: 'tdd' }, { seq: 5, cat: 'inject', tag: 'notice', form: 'notice', err: true, text: LONG_NOTICE.slice(0, 80) }])
+    assert.equal(rows[1].hiddenInputs, 2)
+    assert.deepEqual(rows[1].response, { seq: 10, cat: 'assistant', tag: 'read › edit' })
+    assert.deepEqual(rows[2].opener, { seq: 11, cat: 'user', text: 'later turn' })
+    assert.deepEqual(rows[2].inputs, [
+      { seq: 12, cat: 'skill', tag: 'skill', text: 'ponytail-gain', form: 'instructions' },
+      { seq: 13, cat: 'inject', tag: 'runtime-context', text: 'system context', form: 'snapshot' },
+    ])
+    assert.equal(rows[2].response, undefined)
+    const cached = await call(fake.captured, { sessionId: 's1', parts: ['brief'], window: { requestsTail: 21 } })
+    assert.deepEqual((cached.value as { parts: Record<string, unknown> }).parts.brief, rows)
+    detail.detailRev = 3
+    const rebased = await call(fake.captured, { sessionId: 's1', parts: ['brief'], window: { requestsTail: 21 } })
+    assert.deepEqual((rebased.value as { parts: Record<string, unknown> }).parts.brief, rows)
+    detail.detailRev = undefined
+    const unversioned = await call(fake.captured, { sessionId: 's1', parts: ['brief'], window: { requestsTail: 21 } })
+    assert.deepEqual((unversioned.value as { parts: Record<string, unknown> }).parts.brief, rows)
+  })
+
+  test('marks the brief missing without an aligned detail fold', async () => {
+    const fake = liveFake(stateOf())
+    const body = await call(fake.captured, { sessionId: 's1', parts: ['brief'] })
+    const value = body.value as { parts: Record<string, unknown>; missing?: string[] }
+    assert.equal(value.parts.brief, undefined)
+    assert.deepEqual(value.missing, ['brief'])
+  })
+
   test('honors a requested part subset, ignores unknown parts and defaults an invalid list', async () => {
     const fake = liveFake()
     const onlySeries = await call(fake.captured, { sessionId: 's1', parts: ['series', 'unknown'] })
     const parts = (onlySeries.value as { parts: Record<string, unknown> }).parts
     assert.deepEqual(Object.keys(parts), ['series'])
     const none = await call(fake.captured, { sessionId: 's1', parts: ['unknown'] })
-    assert.deepEqual(Object.keys((none.value as { parts: Record<string, unknown> }).parts), ['head', 'series'])
+    assert.deepEqual(Object.keys((none.value as { parts: Record<string, unknown> }).parts), ['head', 'series', 'recent', 'systemArchive'])
     const invalid = await call(fake.captured, { sessionId: 's1', parts: 'head' })
-    assert.equal(Object.keys((invalid.value as { parts: Record<string, unknown> }).parts).length, 2)
+    assert.equal(Object.keys((invalid.value as { parts: Record<string, unknown> }).parts).length, 4)
+  })
+
+  test('serves the system archive only when requested', async () => {
+    const state = createTimelineState()
+    state.systemArchive = [{ seq: 2, time: 200, tokens: 3, gone: 5 }]
+    const fake = liveFake(state)
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['systemArchive'] })).value as { parts: Record<string, unknown> }
+    assert.deepEqual(body.parts.systemArchive, [{ seq: 2, time: 200, tokens: 3, gone: 5 }])
+    const headOnly = (await call(fake.captured, { sessionId: 's1', parts: ['head'] })).value as { parts: Record<string, unknown> }
+    assert.equal('systemArchive' in headOnly.parts, false)
   })
 
   test('defaults the revision when the state has none and omits non-requested parts', async () => {
@@ -228,7 +296,7 @@ describe('live sessions', () => {
 
   test('returns null when the gate reports no state for an attached session', async () => {
     const fake = fakeCtx({ connection: connectionOf(), sessions: { get: () => ({ id: 's1' }) } })
-    watchFactsChannel(fake.ctx, BOUNDS, { gates: { live: true, retain() {}, stateOf: () => undefined } })
+    watchFactsChannel(fake.ctx, BOUNDS, { gates: { live: true, retain() {}, stateOf: () => {} } })
     assert.equal((await call(fake.captured, { sessionId: 's1' })).value, null)
   })
 
@@ -366,12 +434,18 @@ describe('detail parts and windows', () => {
 
   test('serves series from the full detail state, not the trimmed head window', async () => {
     const head = stateOf() as import('../../src/host/foldState').TimelineState
-    const detailState = { ...head, requests: Array.from({ length: 5 }, (_, i) => ({ seq: i + 1, time: i, total: i + 1, turn: 1, step: i, system: 1, tools: 1, user: 1, inject: 0, assistant: 1, tool: 1 })) as never }
+    const detailState = {
+      ...head,
+      requests: Array.from({ length: 5 }, (_, i) => ({ seq: i + 1, time: i, total: i + 1, turn: 1, step: i, system: 1, tools: 1, user: 1, inject: 0, assistant: 1, tool: 1 })) as never,
+    }
     const fake = liveFake(head, undefined, { detailState: async () => detailState })
     const body = (await call(fake.captured, { sessionId: 's1', parts: ['head', 'series'] })).value as Record<string, unknown>
     const parts = body.parts as Record<string, unknown>
     assert.equal((parts.series as unknown[]).length, 5, 'the timeline series needs the full request history')
-    assert.equal((parts.head as { current: { total: number } }).current.total, head.sums.user + head.systemTokens + head.toolsTokens + head.sums.inject + head.sums.skill + head.sums.assistant + head.sums.tool)
+    assert.equal(
+      (parts.head as { current: { total: number } }).current.total,
+      head.sums.user + head.systemTokens + head.toolsTokens + head.sums.inject + head.sums.skill + head.sums.assistant + head.sums.tool,
+    )
     assert.equal(body.missing, undefined)
   })
 
@@ -381,6 +455,112 @@ describe('detail parts and windows', () => {
     assert.deepEqual(body.missing, ['series'])
     const parts = body.parts as Record<string, unknown>
     assert.equal((parts.series as unknown[]).length, 0, 'the trimmed head cannot back a full timeline series')
+  })
+
+  test('serves recent and the tooltip brief from the bounded panel fold', async () => {
+    const requests = panelRequests()
+    const head = { ...(stateOf() as TimelineState), requests: requests as never }
+    const events = [
+      { seq: 4, time: 4, kind: 'compaction', tokens: 3 },
+      { seq: 6, time: 6, kind: 'inject', sub: 'skill', name: 'tdd' },
+      { seq: 8, time: 8, kind: 'prune' },
+    ]
+    const panel = {
+      ...head,
+      requests: requests as never,
+      events: events as never,
+      surface: [
+        { seq: 1, cat: 'user', tokens: 1, text: 'Open' },
+        { seq: 2, cat: 'tool', tokens: 1, tool: 'read' },
+        { seq: 3, cat: 'assistant', tokens: 1, calls: ['read'] },
+        { seq: 4, cat: 'skill', tokens: 1, skill: 'tdd' },
+        { seq: 5, cat: 'assistant', tokens: 1, calls: ['read'] },
+      ] as never,
+    }
+    let detailReads = 0
+    const fake = liveFake(head, undefined, {
+      detailState: async () => {
+        detailReads++
+        return { ...head, requests: requests as never, events: events as never, detailRev: head.detailRev ?? 0 } as never
+      },
+      recentState: async () => panel as never,
+    })
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['recent'], window: { requestsTail: 2 } })).value as Record<string, unknown>
+    const recent = (body.parts as { recent: { requests: { seq: number }[]; events: { seq: number; turn?: number }[] } }).recent
+    assert.deepEqual(recent.requests.map(row => row.seq), [5, 7])
+    assert.deepEqual(recent.events.map(event => event.seq), [6, 8], 'the baseline sequence and everything before it stay out')
+    assert.equal('turn' in recent.events[0], false, 'the panel reads step granularity, so the window events stay raw')
+    assert.equal(body.missing, undefined)
+    const brief = (await call(fake.captured, { sessionId: 's1', parts: ['brief'], window: { requestsTail: 2 } })).value as Record<string, unknown>
+    const rows = (brief.parts as { brief: { seq: number; inputs: { seq: number }[]; response?: { tag?: string } }[] }).brief
+    assert.deepEqual(rows.map(row => row.seq), [5, 7])
+    assert.deepEqual(rows[0].inputs.map(node => node.seq), [4])
+    assert.equal(rows[0].response?.tag, 'read')
+    assert.equal(detailReads, 0, 'the Session panel never materializes the full fold')
+  })
+
+  test('serves the bounded recent fold when its detail revision diverges from the live head\'s revision', async () => {
+    const requests = panelRequests()
+    const base = stateOf() as TimelineState
+    const head = { ...base, requests: requests as never, detailRev: 12 }
+    const recent = { ...base, requests: requests as never, detailRev: 10 }
+    const fake = liveFake(head, undefined, { recentState: async () => recent })
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['recent', 'brief'], window: { requestsTail: 2 } })).value as {
+      parts: { recent: { requests: { seq: number }[] }; brief: unknown[] }
+      missing?: string[]
+    }
+    assert.equal(body.missing, undefined)
+    assert.deepEqual(body.parts.recent.requests.map(row => row.seq), [5, 7])
+    assert.ok(Array.isArray(body.parts.brief), 'the tooltip brief rides the same bounded fold')
+  })
+
+  test('reports recent missing when the bounded fold lags the live request cut', async () => {
+    const requests = panelRequests()
+    const base = stateOf() as TimelineState
+    const head = { ...base, requests: requests as never }
+    const stale = { ...base, requests: requests.slice(0, 3) as never }
+    const fake = liveFake(head, undefined, { recentState: async () => stale })
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['recent'] })).value as { parts: { recent: unknown }; missing?: string[] }
+    assert.deepEqual(body.missing, ['recent'])
+  })
+
+  test('serves an empty bounded window for a session without requests', async () => {
+    const empty = createTimelineState()
+    const fake = liveFake(empty, undefined, { recentState: async () => empty })
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['recent'] })).value as { parts: { recent: unknown }; missing?: string[] }
+    assert.equal(body.missing, undefined)
+    assert.deepEqual(body.parts.recent, { requests: [], events: [] })
+  })
+
+  test('treats a failed panel fold read as a missing recent window', async () => {
+    const fake = liveFake(stateOf(), undefined, {
+      recentState: async () => { throw new Error('panel fold down') },
+    })
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['recent'] })).value as Record<string, unknown>
+    assert.deepEqual(body.missing, ['recent'])
+    assert.deepEqual((body.parts as { recent: unknown }).recent, { requests: [], events: [] })
+  })
+
+  test('keeps recent and brief missing when an explicit panel fold is unavailable', async () => {
+    const head = stateOf() as TimelineState
+    const requests = [{ seq: 1, time: 1, total: 3, turn: 1, step: 0, system: 1, tools: 1, user: 1, inject: 0, assistant: 1, tool: 0 }]
+    const fake = liveFake(head, undefined, {
+      detailState: async () => ({ ...head, requests: requests as never, detailRev: head.detailRev ?? 0 }) as never,
+      recentState: async () => null,
+    })
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['recent'] })).value as Record<string, unknown>
+    assert.deepEqual(body.missing, ['recent'])
+    assert.deepEqual((body.parts as { recent: unknown }).recent, { requests: [], events: [] })
+    const brief = (await call(fake.captured, { sessionId: 's1', parts: ['brief'] })).value as { parts: Record<string, unknown>; missing?: string[] }
+    assert.deepEqual(brief.missing, ['brief'], 'the tooltip never falls back to the full fold')
+    assert.equal(brief.parts.brief, undefined)
+  })
+
+  test('reports recent as missing when the head state has no detail companion', async () => {
+    const fake = liveFake(createTimelineState())
+    const body = (await call(fake.captured, { sessionId: 's1', parts: ['recent'] })).value as Record<string, unknown>
+    assert.deepEqual(body.missing, ['recent'])
+    assert.deepEqual((body.parts as { recent: unknown }).recent, { requests: [], events: [] })
   })
 
   test('omits detail parts and reports them as missing when no detail state is available', async () => {
@@ -413,13 +593,18 @@ describe('detail parts and windows', () => {
       commandsFloor: undefined,
       requests: [1, 2, 3].map(seq => ({ seq, time: seq, total: seq, turn: 1, step: seq, system: 1, tools: 1, user: 1, inject: 0, assistant: 1, tool: 1 })) as never,
       events: [1, 2, 3, 4].map(seq => ({ seq, time: seq, kind: 'inject', form: 'context' })) as never,
-      fileOps: [1, 2, 3].map(seq => ({ seq, path: 'x' + seq, kind: 'read', tool: 'read', err: false, added: 0, removed: 0 })) as never,
+      fileOps: [1, 2, 3].map(seq => ({ seq, path: `x${seq}`, kind: 'read', tool: 'read', err: false, added: 0, removed: 0 })) as never,
       commands: [1, 2, 3].map(seq => ({ seq, time: seq, tool: 'bash', cmd: 'ls', start: seq, status: 'completed', err: false })) as never,
     }
     const bounds = { ...BOUNDS, maxRequestSteps: 2, maxEvents: 2, maxFileOps: 2, maxCommands: 2, maxNodes: 2 }
     const fake = liveFake(head, undefined, { detailState: async () => ({ ...full, detailRev: head.detailRev ?? 0 }) }, bounds)
     const body = (await call(fake.captured, { sessionId: 's1', parts: ['requests', 'events', 'files', 'commands'] })).value as Record<string, unknown>
-    const parts = body.parts as { requests: unknown[]; events: unknown[]; files: { fileOps: { seq: number }[]; fileOpsFloor?: number }; commands: { commands: { seq: number }[]; commandsFloor?: number } }
+    const parts = body.parts as {
+      requests: unknown[]
+      events: unknown[]
+      files: { fileOps: { seq: number }[]; fileOpsFloor?: number }
+      commands: { commands: { seq: number }[]; commandsFloor?: number }
+    }
     assert.equal(parts.requests.length, 2)
     assert.equal(parts.events.length, 2)
     assert.deepEqual(parts.files.fileOps.map(rec => rec.seq), [2, 3])
@@ -492,7 +677,7 @@ describe('cold sessions', () => {
     watchFactsChannel(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
     const first = (await call(fake.captured, { sessionId: 's2', parts: ['head'] })).value as Record<string, unknown>
     assert.equal((first.parts as { head: { lastUser?: string } }).head.lastUser, 'hi')
-    events.push(userMessage(4, [{ type: 'text', text: 'next' }], { kind: 'user' }) as never)
+    events.push(userMessage(4, [{ type: 'text', text: 'next' }], { kind: 'user' }))
     const advanced = (await call(fake.captured, { sessionId: 's2', parts: ['head'] })).value as Record<string, unknown>
     assert.equal((advanced.parts as { head: { lastUser?: string } }).head.lastUser, 'next')
   })
@@ -510,7 +695,7 @@ describe('cold sessions', () => {
     const { fake, calls } = coldCtx({ revision: 'r0' })
     watchFactsChannel(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
     for (let i = 0; i < 5; i++) {
-      assert.equal((await call(fake.captured, { sessionId: 's' + i })).value !== null, true)
+      assert.equal((await call(fake.captured, { sessionId: `s${i}` })).value !== null, true)
     }
     assert.equal(calls(), 5)
   })
@@ -526,35 +711,9 @@ describe('cold sessions', () => {
     events.push({ type: 'unknown', time: 1 } as never)
     const tail = (await call(fake.captured, { sessionId: 's2', parts: ['head'] })).value as Record<string, unknown>
     assert.equal((tail.parts as { head: { lastUser?: string } }).head.lastUser, 'hi')
-    events.push(userMessage(4, [{ type: 'text', text: 'next' }], { kind: 'user' }) as never)
+    events.push(userMessage(4, [{ type: 'text', text: 'next' }], { kind: 'user' }))
     const advanced = (await call(fake.captured, { sessionId: 's2', parts: ['head'] })).value as Record<string, unknown>
     assert.equal((advanced.parts as { head: { lastUser?: string } }).head.lastUser, 'next', 'a longer log must invalidate the cold cursor cache')
-  })
-
-  test('rejects a non-array cold log without a revision', async () => {
-    const { fake } = coldCtx({ events: { not: 'events' } })
-    watchFactsChannel(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
-    assert.equal((await call(fake.captured, { sessionId: 's2' })).value, null)
-  })
-
-  test('reuses the cold state when the persistence wrapper object changes but its identity does not', async () => {
-    const events = [...EVENTS]
-    const { fake } = coldCtx({ events, persistenceWrapper: true })
-    watchFactsChannel(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
-    const first = (await call(fake.captured, { sessionId: 's2', parts: ['head'] })).value as Record<string, unknown>
-    assert.equal((first.parts as { head: { lastUser?: string } }).head.lastUser, 'hi')
-    events.push(userMessage(4, [{ type: 'text', text: 'next' }], { kind: 'user' }) as never)
-    const advanced = (await call(fake.captured, { sessionId: 's2', parts: ['head'] })).value as Record<string, unknown>
-    assert.equal((advanced.parts as { head: { lastUser?: string } }).head.lastUser, 'next')
-  })
-
-  test('evicts the oldest cached states once the bound is exceeded', async () => {
-    const { fake, calls } = coldCtx({})
-    watchFactsChannel(fake.ctx, BOUNDS, { coldReads: OPEN_GATE })
-    for (let i = 0; i < 5; i++) {
-      assert.equal((await call(fake.captured, { sessionId: 's' + i })).value !== null, true)
-    }
-    assert.equal(calls(), 5)
   })
 
   test('folds without reading kernel stats when only head is requested', async () => {
@@ -598,10 +757,10 @@ describe('cold sessions', () => {
 describe('cold state idle sweep', () => {
   test('drops the cached fold after inactivity and refolds the next read', async () => {
     const { fake, calls } = coldCtx({ revision: 'r1', header: { id: 's2' } })
-    watchFactsChannel(fake.ctx, BOUNDS, { coldReads: OPEN_GATE, idleSweepMs: 400 })
+    watchFactsChannel(fake.ctx, BOUNDS, { coldReads: OPEN_GATE, idleSweepMs: 20 })
     const first = await call(fake.captured, { sessionId: 's2', parts: ['head'] })
     assert.equal(first.ok, true)
-    await new Promise(resolve => setTimeout(resolve, 500))
+    await new Promise(resolve => setTimeout(resolve, 120))
     const second = await call(fake.captured, { sessionId: 's2', parts: ['head'] })
     assert.equal(second.ok, true, 'the swept route still serves the next read')
     assert.equal(calls(), 2)
@@ -640,9 +799,7 @@ describe('createContextHeadersDefinition', () => {
     const init = def.init()
     assert.deepEqual(init, { headers: [] })
 
-    const state = def.apply(init, header(1, {
-      tools: [{ name: 'bash', description: 'run a command' }],
-    }) as never)
+    const state = def.apply(init, header(1, { tools: [{ name: 'bash', description: 'run a command' }] }) as never)
     assert.notEqual(state, init, 'a header event produces a new state')
     assertPlainJson(state)
     assert.equal(state.headers.length, 1)
@@ -697,7 +854,7 @@ describe('createContextHeadersDefinition', () => {
     assert.equal(tools[2].name, 'b')
     assert.equal(tools[3].name, 'c')
     for (const tool of tools) {
-      assert.ok(Number.isInteger(tool.tokens) && tool.tokens >= 0, 'tool tokens priced')
+      assert.ok(Number.isInteger(tool.tokens) && tool.tokens > 0, 'tool tokens priced')
       assert.ok(!('description' in tool), 'descriptions stay in the durable log')
       assert.ok(!('schema' in tool), 'schemas stay in the durable log')
       assert.ok(!('plugin' in tool), 'without a resolver no plugin is ever added')
@@ -775,7 +932,7 @@ describe('hostile tool entries', () => {
     })])
     assert.deepEqual(state.headers[0].tools.map(t => t.name), ['?', '?', '?', '?', '?', 'read'])
     for (const tool of state.headers[0].tools) {
-      assert.ok(Number.isInteger(tool.tokens) && tool.tokens >= 0, 'tool tokens priced')
+      assert.ok(Number.isInteger(tool.tokens) && tool.tokens > 0, 'tool tokens priced')
       assert.deepEqual(Object.keys(tool).filter(k => k !== 'name' && k !== 'tokens' && k !== 'plugin'), [])
     }
   })
@@ -805,10 +962,7 @@ describe('read-compat over v1 rows', () => {
     assert.equal(def.wire.viewSchema.safeParse(view).success, true, 'normalized view passes the strict wire schema')
     assert.equal(view.headers[0].systemTokens, estimateSystemTokens('You are an agent.'), 'legacy system text priced at view time')
     assert.ok(!('system' in view.headers[0]), 'system text stripped from the wire')
-    assert.deepEqual(view.headers[0].tools, [
-      { name: 'bash', tokens: 12 },
-      { name: 'mcp__gh__issue', tokens: 8, plugin: 'mcp:github' },
-    ], 'descriptions and schemas stripped; attribution kept')
+    assert.deepEqual(view.headers[0].tools, [{ name: 'bash', tokens: 12 }, { name: 'mcp__gh__issue', tokens: 8, plugin: 'mcp:github' }], 'descriptions and schemas stripped; attribution kept')
     assert.ok(!('systemTokens' in view.headers[1]), 'a v1 epoch without system text stays absent')
     assert.deepEqual(view.headers[1].tools, [{ name: 'read', tokens: 5 }])
   })

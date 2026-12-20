@@ -1,5 +1,5 @@
 import type { SessionCostUsage } from './types'
-import { isDeepSeekProvider, modelsDevProviderOf } from './providers'
+import { deepSeekFamilyOf, modelsDevProviderOf } from './providers'
 import { asRecord } from './decode'
 import {
   bareModelOf,
@@ -33,6 +33,7 @@ type PriceVia =
   | 'provider-alias'
   | 'org-branch'
   | 'canonical-maker'
+  | 'deepseek-family'
   | 'family'
   | 'index'
 
@@ -132,13 +133,7 @@ function candidateOf(branch: Branch, mid: string): PriceCandidate | null {
   if (rateOfEntry(rate) === null) return null
   const canonical = canonicalOf(branch, mid)
   const lab = canonical === undefined ? undefined : labOf(canonical)
-  return {
-    pid: branch.pid,
-    mid,
-    rate,
-    ...canonical === undefined ? {} : { canonical },
-    ...lab === undefined ? {} : { lab },
-  }
+  return { pid: branch.pid, mid, rate, ...canonical === undefined ? {} : { canonical }, ...lab === undefined ? {} : { lab } }
 }
 
 function memoOf<K, V>(store: WeakMap<ModelBook, Map<K, V>>, book: ModelBook): Map<K, V> {
@@ -305,6 +300,23 @@ function ambiguous(count: number): PriceResolution {
   return { kind: 'unpriced', miss: { reason: 'ambiguous', candidates: count } }
 }
 
+const DEEPSEEK_FAMILY_TARGETS = {
+  flash: ['deepseek-flash', 'deepseek-v4-flash'],
+  pro: ['deepseek-v4-pro'],
+} as const
+
+function deepSeekFamilyFallbackOf(book: ModelBook, model: string): PriceResolution | null {
+  const family = deepSeekFamilyOf(model)
+  if (family === undefined) return null
+  const branch = branchOf(book, 'deepseek')
+  if (branch === null) return null
+  for (const target of DEEPSEEK_FAMILY_TARGETS[family]) {
+    const match = lookupModel(branch, target)
+    if (match.kind === 'hit') return priced({ ...match.face, via: 'deepseek-family', confidence: 'low' })
+  }
+  return null
+}
+
 const resolutionMemo = new WeakMap<ModelBook, Map<string, PriceResolution>>()
 
 export function priceResolutionOf(book: ModelBook | null | undefined, provider: string, model: string): PriceResolution {
@@ -313,7 +325,10 @@ export function priceResolutionOf(book: ModelBook | null | undefined, provider: 
   const memo = memoOf(resolutionMemo, book)
   const hit = memo.get(key)
   if (hit !== undefined) return hit
-  const resolution = resolvePriceOf(book, provider, model)
+  const resolved = resolvePriceOf(book, provider, model)
+  const resolution = resolved.kind === 'unpriced' && resolved.miss.reason !== 'model-unknown'
+    ? deepSeekFamilyFallbackOf(book, model) ?? resolved
+    : resolved
   memo.set(key, resolution)
   return resolution
 }
@@ -476,12 +491,7 @@ function eachPricedEntry(value: unknown, visit: (entry: PricedEntry) => void): b
       const cost = modelRecord !== null ? asRecord(modelRecord.cost) : null
       if (cost === null) continue
       const canonical = modelRecord?.['canonical_model_id']
-      visit({
-        provider,
-        model,
-        cost,
-        canonical: typeof canonical === 'string' && canonical.length > 0 ? canonical : undefined,
-      })
+      visit({ provider, model, cost, canonical: typeof canonical === 'string' && canonical.length > 0 ? canonical : undefined })
     }
   }
   return true
@@ -495,10 +505,7 @@ export function priceSourceOf(value: unknown): Record<string, unknown> | null {
       models = {}
       providers.set(provider, models)
     }
-    models[model] = {
-      cost: { ...cost },
-      ...canonical === undefined ? {} : { canonical_model_id: canonical },
-    }
+    models[model] = { cost: { ...cost }, ...canonical === undefined ? {} : { canonical_model_id: canonical } }
   })
   if (!walked) return null
   const out: Record<string, unknown> = {}
@@ -514,12 +521,7 @@ export function pricesBookOf(value: unknown): ModelBook | null {
     const out = rateNum(cost.output)
     if (miss === null || out === null) return
     const branch = prices[provider] ?? (prices[provider] = {})
-    branch[model] = {
-      hit: rateNum(cost.cache_read) ?? miss,
-      miss,
-      write: rateNum(cost.cache_write) ?? miss,
-      out,
-    }
+    branch[model] = { hit: rateNum(cost.cache_read) ?? miss, miss, write: rateNum(cost.cache_write) ?? miss, out }
     if (canonicalId !== undefined) (canonicalIds[provider] ??= {})[model] = canonicalId
   })
   return walked ? { prices, canonicalIds } : null
@@ -536,17 +538,16 @@ export function calculateSessionCost(usage: SessionCostUsage | null | undefined,
   for (const provider of Object.keys(usage)) {
     const models = asRecord(usage[provider])
     if (models === null) continue
-    const deepseek = isDeepSeekProvider(provider)
     for (const model of Object.keys(models)) {
-      const rate = priceOf(book, provider, model)
+      const face = priceFaceOf(book, provider, model)
       const periods = asRecord(models[model])
-      if (rate === null || periods === null) continue
+      if (face === null || periods === null) continue
       for (const period of ['peak', 'off'] as const) {
         const bucket = asRecord(periods[period])
         if (bucket === null) continue
-        const price = (numOf(bucket.cacheRead) * rate.hit + numOf(bucket.uncached) * rate.miss
-          + numOf(bucket.cacheWrite) * rate.write + numOf(bucket.output) * rate.out) / 1e6
-        total += deepseek && period === 'peak' ? price * PEAK_FACTOR : price
+        const price = (numOf(bucket.cacheRead) * face.rate.hit + numOf(bucket.uncached) * face.rate.miss
+          + numOf(bucket.cacheWrite) * face.rate.write + numOf(bucket.output) * face.rate.out) / 1e6
+        total += face.pid === 'deepseek' && period === 'peak' ? price * PEAK_FACTOR : price
         any = true
       }
     }

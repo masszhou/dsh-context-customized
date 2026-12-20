@@ -5,6 +5,7 @@ import { historyFace, makeContentFetcher, makeHeaderFetcher, pageNodesOf, subscr
 import { sessionAddressOf, type SessionAddressLike } from '../../src/client/services'
 import { asClientCtx, TestClientCtx } from './helpers/harness'
 import { flush, mount, makeKit } from './helpers/kit'
+import { stubFetch, valueReply } from './helpers/fetch'
 import { INSIGHT_PANEL_ID, INSIGHT_PANEL_ORDER, watchInsightPage } from '../../src/client/insightPage'
 import { createContextSettings } from '../../src/client/settings'
 import { resetSessionWarm, scheduleSessionWarm, useSessionDetailWarm } from '../../src/client/prefetch'
@@ -34,9 +35,7 @@ describe('pageNodesOf — the durable-page mapper', () => {
       row('compaction/summary', 7, { compactionId: 'k0b', summary: 'not-an-array' }),
     ])
     assert.equal(nodes.size, 0)
-    assert.deepEqual(pageNodesOf([{ event: { type: 'user/message', seq: 3 } }]).get(3), {
-      kind: 'user', seq: 3, content: [],
-    })
+    assert.deepEqual(pageNodesOf([{ event: { type: 'user/message', seq: 3 } }]).get(3), { kind: 'user', seq: 3, content: [] })
   })
 
   test('call heads degrade missing names and raw arguments, and read the message toolCallId when the source omits it', () => {
@@ -92,6 +91,20 @@ describe('pageNodesOf — the durable-page mapper', () => {
     assert.deepEqual(pageNodesOf([row('user/message', 11, {}) ]).get(11)?.content, [])
   })
 
+  test('developer messages and compaction checkpoints keep their durable content for targeted reads', () => {
+    const nodes = pageNodesOf([
+      row('developer/message', 50, { message: { content: [{ type: 'text', text: 'developer body' }] } }),
+      row('developer/message', 51, {}),
+      row('user/message', 52, {
+        source: { kind: 'compact-checkpoint', compactionId: 'k1' },
+        content: [{ type: 'text', text: 'checkpoint body' }],
+      }),
+    ])
+    assert.deepEqual(nodes.get(50), { kind: 'user', seq: 50, content: [{ type: 'text', text: 'developer body' }] })
+    assert.deepEqual(nodes.get(51), { kind: 'user', seq: 51, content: [] })
+    assert.deepEqual(nodes.get(52), { kind: 'user', seq: 52, content: [{ type: 'text', text: 'checkpoint body' }] })
+  })
+
   test('assistant messages map to the snapshot block vocabulary', () => {
     const nodes = pageNodesOf([row('assistant/message', 20, {
       message: {
@@ -138,10 +151,7 @@ describe('pageNodesOf — the durable-page mapper', () => {
     assert.deepEqual(nodes.get(42), { kind: 'compaction', seq: 42, summary: null }, 'summary outside the page degrades to null')
     const plain = pageNodesOf([row('user/message', 43, { source: { kind: 'plugin', plugin: 'other' }, content: [] })])
     assert.equal(plain.get(43)?.kind, 'user')
-    assert.deepEqual(
-      pageNodesOf([{ event: { type: 'user/message', seq: 44, data: 'scalar' } }]).get(44),
-      { kind: 'user', seq: 44, content: [] },
-    )
+    assert.deepEqual(pageNodesOf([{ event: { type: 'user/message', seq: 44, data: 'scalar' } }]).get(44), { kind: 'user', seq: 44, content: [] })
   })
 })
 
@@ -278,11 +288,7 @@ describe('makeContentFetcher — the per-session targeted read', () => {
     ]
     const ctx = armHistoryFaces({ session: pageFace([], calls, () => ({ ok: true, value: { records } })) })
     const node = await makeContentFetcher(plainOf('sess-9'))!(7)
-    assert.deepEqual(calls, [{
-      address: { kind: 'session', sessionId: 'sess-9' },
-      throughSeq: 7,
-      beforeSeq: 8,
-    }])
+    assert.deepEqual(calls, [{ address: { kind: 'session', sessionId: 'sess-9' }, throughSeq: 7, beforeSeq: 8 }])
     assert.equal((node?.content as { text: string }[])[0]?.text, 'PAGED BODY')
     ctx.dispose()
     const bare = armHistoryFaces({ session: pageFace([], [], () => ({ records })) })
@@ -292,20 +298,22 @@ describe('makeContentFetcher — the per-session targeted read', () => {
 
   test('a system/message event maps its prompt text; whitespace-only renders and no text block maps to null', async () => {
     const ctx = armHistoryFaces({ session: pageFace([
-      ev('system/message', 7, { message: { content: [{ type: 'text', text: 'the prompt' }, { type: 'text', text: ' line two' }] } }),
+      ev('system/message', 7, { message: { content: [{ type: 'text', text: 'the prompt' }, 7, null, { type: 'image', attachment: {} }, { type: 'text', text: ' line two' }] } }),
       ev('system/message', 8, { message: { content: [{ type: 'text', text: '   ' }] } }),
       ev('system/message', 9, { message: { content: [{ type: 'image', attachment: {} }] } }),
       ev('system/message', 10, { message: {} }),
       ev('system/message', 11, {}),
       ev('system/message', 12, { message: { content: [7, null] } }),
+      ev('system/message', 13, { message: { content: [] } }),
     ]) })
     const fetch = makeHeaderFetcher(plainOf('s'))!
-    assert.deepEqual(await fetch(7), { system: 'the prompt line two', tools: [] })
-    assert.deepEqual(await fetch(8), { system: '   ', tools: [] })
+    assert.deepEqual(await fetch(7), { system: 'the prompt line two', systemBlocks: [{ text: 'the prompt' }, { text: ' line two' }], tools: [] })
+    assert.deepEqual(await fetch(8), { system: '   ', systemBlocks: [{ text: '   ' }], tools: [] })
     assert.equal(await fetch(9), null, 'no text block: nothing to render')
     assert.equal(await fetch(10), null)
     assert.equal(await fetch(11), null)
     assert.equal(await fetch(12), null, 'primitive elements carry no text')
+    assert.deepEqual(await fetch(13), { system: '', systemBlocks: [], tools: [] }, 'an empty structured event is still readable')
     ctx.dispose()
   })
 
@@ -405,15 +413,11 @@ describe('subagent sessions — the read carries the durable parent address (iss
     ], calls) })
     ctx.setService('sessions', { subagentAddress: () => ({ parentSessionId: 'parent', childSessionId: 'child', mode: 'continuable' }) })
     const fetch = makeHeaderFetcher(resolverFor(ctx, 'child'))!
-    assert.deepEqual(await fetch(7), { system: 'child prompt', tools: [] })
+    assert.deepEqual(await fetch(7), { system: 'child prompt', systemBlocks: [{ text: 'child prompt' }], tools: [] })
     const tools = await fetch(8)
     assert.equal(tools?.tools[0]?.name, 'bash')
     assert.equal(tools?.tools[0]?.description, 'run a command')
-    assert.deepEqual(calls, [{
-      address: { kind: 'subagent', parentSessionId: 'parent', childSessionId: 'child', mode: 'continuable' },
-      throughSeq: 7,
-      beforeSeq: 8,
-    }])
+    assert.deepEqual(calls, [{ address: { kind: 'subagent', parentSessionId: 'parent', childSessionId: 'child', mode: 'continuable' }, throughSeq: 7, beforeSeq: 8 }])
     ctx.dispose()
   })
 
@@ -426,16 +430,14 @@ describe('subagent sessions — the read carries the durable parent address (iss
         : undefined),
     })
     await makeContentFetcher(resolverFor(ctx, 'grandchild'))!(3)
-    assert.deepEqual((calls[0] as { address: unknown }).address, {
-      kind: 'subagent', parentSessionId: 'child', childSessionId: 'grandchild', mode: 'one-shot',
-    })
+    assert.deepEqual((calls[0] as { address: unknown }).address, { kind: 'subagent', parentSessionId: 'child', childSessionId: 'grandchild', mode: 'one-shot' })
     ctx.dispose()
   })
 
   test('a plain session keeps the plain address under the same resolver', async () => {
     const calls: unknown[] = []
     const ctx = armHistoryFaces({ session: pageFace([ev('user/message', 3, { content: [] })], calls) })
-    ctx.setService('sessions', { subagentAddress: () => undefined })
+    ctx.setService('sessions', { subagentAddress: () => {} })
     await makeContentFetcher(resolverFor(ctx, 's'))!(3)
     assert.deepEqual((calls[0] as { address: unknown }).address, { kind: 'session', sessionId: 's' })
     ctx.dispose()
@@ -459,10 +461,8 @@ describe('subagent sessions — the read carries the durable parent address (iss
     const fetch = makeHeaderFetcher(resolverFor(ctx, 'child'))!
     await assert.rejects(fetch(7))
     learned.address = { parentSessionId: 'parent', childSessionId: 'child', mode: 'continuable' }
-    assert.deepEqual(await fetch(7), { system: 'healed', tools: [] })
-    assert.deepEqual(calls[1]?.address, {
-      kind: 'subagent', parentSessionId: 'parent', childSessionId: 'child', mode: 'continuable',
-    })
+    assert.deepEqual(await fetch(7), { system: 'healed', systemBlocks: [{ text: 'healed' }], tools: [] })
+    assert.deepEqual(calls[1]?.address, { kind: 'subagent', parentSessionId: 'parent', childSessionId: 'child', mode: 'continuable' })
     ctx.dispose()
   })
 })
@@ -597,8 +597,8 @@ describe('watchInsightPage', () => {
   test('a slots face returning no disposer is tolerated across flips and dispose', () => {
     const bare = {
       slots: {
-        inject: (_name: string, cb: () => unknown) => { cb(); return undefined },
-        register: () => undefined,
+        inject: (_name: string, cb: () => unknown) => { cb() },
+        register: () => {},
       },
     }
     const settings = createContextSettings()
@@ -617,20 +617,15 @@ function detail(rev: number): unknown {
   return {
     rev,
     requests: [], events: [], nodes: [], droppedNodes: 0, archive: [],
-    head: {
-      ok: true,
-      current: { system: 1, tools: 2, user: 3, inject: 0, skill: 0, assistant: 4, tool: 5, total: 15 },
-      detailRev: rev,
-    },
+    head: { ok: true, current: { system: 1, tools: 2, user: 3, inject: 0, skill: 0, assistant: 4, tool: 5, total: 15 }, detailRev: rev },
   }
 }
 
 function stubDetail(rev = 1): { reads: string[] } {
   const reads: string[] = []
-  vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: string }) => {
-    const id = JSON.parse(init?.body ?? '{}').sessionId as string
-    reads.push(id)
-    return { ok: true, status: 200, json: async () => ({ ok: true, value: detail(rev) }) }
+  stubFetch(call => {
+    reads.push(call.body.sessionId as string)
+    return valueReply(detail(rev))
   })
   return { reads }
 }
@@ -683,7 +678,7 @@ describe('scheduleSessionWarm', () => {
   test('the pending map stays bounded under a burst of sessions', async () => {
     vi.useFakeTimers()
     const { reads } = stubDetail()
-    for (let i = 0; i < 33; i++) scheduleSessionWarm('s' + i, 1)
+    for (let i = 0; i < 33; i++) scheduleSessionWarm(`s${i}`, 1)
     await vi.advanceTimersByTimeAsync(900)
     assert.equal(reads.length, 32, 'the oldest pending warm-up was evicted')
     assert.equal(reads.includes('s0'), false)
@@ -710,44 +705,22 @@ describe('useSessionDetailWarm', () => {
 })
 
 describe('useSessionDetailWarm — teardown', () => {
-  test('a mount without a projection seat arms nothing', async () => {
+  test('a mount without a projection seat, without a session id, or unmounted before the window arms nothing', async () => {
     vi.useFakeTimers()
-    const { reads } = stubDetail()
-    function Probe(): null {
-      useSessionDetailWarm('s1', undefined)
-      return null
+    for (const scenario of ['no projection seat', 'no session id', 'unmount before the window'] as const) {
+      const { reads } = stubDetail()
+      function Probe(): null {
+        useSessionDetailWarm(scenario === 'no session id' ? undefined : 's1', scenario === 'no projection seat' ? undefined : () => ({ detailRev: 2 }))
+        return null
+      }
+      const m = await mount(h(Probe))
+      await act(async () => { await vi.advanceTimersByTimeAsync(scenario === 'unmount before the window' ? 500 : 1000) })
+      if (scenario === 'unmount before the window') await m.unmount()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      assert.deepEqual(reads, [], scenario)
+      if (scenario !== 'unmount before the window') await m.unmount()
     }
-    const m = await mount(h(Probe))
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-    assert.deepEqual(reads, [])
-    await m.unmount()
-  })
-
-  test('a missing session id arms nothing and unmounts cleanly', async () => {
-    vi.useFakeTimers()
-    const { reads } = stubDetail()
-    function Probe(): null {
-      useSessionDetailWarm(undefined, () => ({ detailRev: 2 }))
-      return null
-    }
-    const m = await mount(h(Probe))
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-    assert.deepEqual(reads, [])
-    await m.unmount()
-  })
-
-  test('unmounting before the window cancels the pending warm-up', async () => {
-    vi.useFakeTimers()
-    const { reads } = stubDetail()
-    function Probe(): null {
-      useSessionDetailWarm('s1', () => ({ detailRev: 2 }))
-      return null
-    }
-    const m = await mount(h(Probe))
-    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
-    await m.unmount()
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-    assert.deepEqual(reads, [])
+    vi.useRealTimers()
   })
 })
 
@@ -813,7 +786,7 @@ describe('readSkillCatalog', () => {
     const bodies: unknown[] = []
     vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
       urls.push(String(url))
-      bodies.push(init?.body === undefined ? undefined : JSON.parse(String(init.body)))
+      bodies.push(init?.body === undefined ? undefined : JSON.parse(init.body as string))
       if (mode === 'reject') throw new Error('down')
       if (mode === 'status') return { ok: false, json: async () => ({}) } as unknown as Response
       if (mode === 'badjson') return { ok: true, json: () => Promise.reject(new Error('not json')) } as unknown as Response

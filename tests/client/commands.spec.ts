@@ -11,29 +11,21 @@ import { modalStoreOf, takePendingConsume } from '../../src/client/modalStore'
 import { type InputTriggersFace } from '../../src/client/services'
 import { asClientCtx, TestClientCtx } from './helpers/harness'
 import { makeKit, surfaceNodeAt } from './helpers/kit'
+import { jsonReply } from './helpers/fetch'
 import { grammarOfTool, highlightRuns } from '../../src/client/commandHighlight'
 import { disposeRetention } from '../../src/client/retention'
 import { type CodeHighlighter, type HighlightSpan } from '@deepseek-ai/dsh-client-ui-primitives'
 import { postRoute, postRouteEnvelope, postRouteQuietly, RouteError } from '../../src/client/route'
-import { briefNodes, briefOf } from '../../src/client/brief'
+import { briefNodes, briefOf } from '../../src/shared/brief'
 import { ATTACHMENT_ROUTE, BACKFILL_ROUTE, COMMANDS_ROUTE, DETAIL_ROUTE, FLEET_ROUTE, SKILLS_ROUTE } from '../../src/client/apiRoutes'
-import { assemble, headerAt, systemAt } from '../../src/shared/assemble'
+import { assemble, headerAt, systemAt, systemsAt } from '../../src/shared/assemble'
 
 describe('commands', () => {
 
 const T0 = 1_700_000_000_000
 
 function cmd(seq: number, over: Partial<Command> = {}): Command {
-  return {
-    seq,
-    time: T0 + seq * 1000,
-    tool: 'bash',
-    cmd: 'git status',
-    start: T0 + seq * 1000,
-    status: 'completed',
-    err: false,
-    ...over,
-  }
+  return { seq, time: T0 + seq * 1000, tool: 'bash', cmd: 'git status', start: T0 + seq * 1000, status: 'completed', err: false, ...over }
 }
 
 describe('commandsOf — the gone join', () => {
@@ -184,12 +176,7 @@ describe('the rail derivations', () => {
       cmd(5, { tool: 'run_code', cmd: 'await 1' }),
       cmd(6, { cmd: 'git log' }),
     ]
-    assert.deepEqual(programsOf(viewsOf(records, undefined)), [
-      { name: 'git', n: 3, runs: 3 },
-      { name: 'grep', n: 1, runs: 1 },
-      { name: 'pnpm', n: 1, runs: 1 },
-      { name: 'run_code', n: 1, runs: 1 },
-    ])
+    assert.deepEqual(programsOf(viewsOf(records, undefined)), [{ name: 'git', n: 3, runs: 3 }, { name: 'grep', n: 1, runs: 1 }, { name: 'pnpm', n: 1, runs: 1 }, { name: 'run_code', n: 1, runs: 1 }])
   })
 
   test('programsOf counts every invocation and each containing run once', () => {
@@ -199,17 +186,8 @@ describe('the rail derivations', () => {
       cmd(3, { cmd: 'cat README.md' }),
     ], undefined)
     assert.deepEqual(views.map(v => v.program), ['grep', 'echo', 'cat'])
-    assert.deepEqual(programsOf(views), [
-      { name: 'grep', n: 3, runs: 1 },
-      { name: 'cat', n: 2, runs: 2 },
-      { name: 'echo', n: 1, runs: 1 },
-    ])
-    assert.deepEqual(programsOf(viewsOf([
-      cmd(1, { cmd: 'git status && git diff' }),
-      cmd(2, { cmd: 'git log' }),
-      cmd(3, { cmd: 'git status' }),
-      cmd(4, { cmd: 'git branch' }),
-    ], undefined)), [{ name: 'git', n: 5, runs: 4 }])
+    assert.deepEqual(programsOf(views), [{ name: 'grep', n: 3, runs: 1 }, { name: 'cat', n: 2, runs: 2 }, { name: 'echo', n: 1, runs: 1 }])
+    assert.deepEqual(programsOf(viewsOf([cmd(1, { cmd: 'git status && git diff' }), cmd(2, { cmd: 'git log' }), cmd(3, { cmd: 'git status' }), cmd(4, { cmd: 'git branch' })], undefined)), [{ name: 'git', n: 5, runs: 4 }])
   })
 
   test('attentionOf counts each failed run once per contained program', () => {
@@ -297,16 +275,14 @@ function setup(): { ctx: TestClientCtx; inputTriggers: TestInputTriggers; source
 }
 
 describe('registerContextCommand', () => {
-  test('without the input-triggers service nothing registers and disposal is safe', () => {
-    const ctx = new TestClientCtx()
-    registerContextCommand(asClientCtx(ctx), makeKit())
-    ctx.dispose()
-  })
-
-  test('a service provided with a foreign shape registers nothing', () => {
-    const ctx = new TestClientCtx({ services: { inputTriggers: { registerSource: 42 } } })
-    registerContextCommand(asClientCtx(ctx), makeKit())
-    ctx.dispose()
+  test('without the service or with a foreign shape nothing registers and disposal is safe', () => {
+    for (const ctx of [
+      new TestClientCtx(),
+      new TestClientCtx({ services: { inputTriggers: { registerSource: 42 } } }),
+    ]) {
+      registerContextCommand(asClientCtx(ctx), makeKit())
+      ctx.dispose()
+    }
   })
 
   test('with the service it registers one "/" source named context at order 1', () => {
@@ -328,13 +304,7 @@ describe('candidates', () => {
   test('an empty query yields the context candidate', async () => {
     const { source } = setup()
     const candidates = await source.candidates({ sessionId: 'cmd-empty' }, { query: '', position: 'leading', signal: SIGNAL })
-    assert.deepEqual(candidates, [{
-      name: 'context',
-      label: DICT_EN['cmd.label'],
-      icon: ContextIcon,
-      section: DICT_EN['cmd.section'],
-      description: DICT_EN['cmd.desc'],
-    }])
+    assert.deepEqual(candidates, [{ name: 'context', label: DICT_EN['cmd.label'], icon: ContextIcon, section: DICT_EN['cmd.section'], description: DICT_EN['cmd.desc'] }])
   })
 
   test('a matching prefix yields the candidate; a mismatch or case/whitespace-normalized mismatch yields none', async () => {
@@ -368,8 +338,8 @@ describe('onPick', () => {
 describe('matchEnter', () => {
   test('the bare /context line arms the bare-token guard, opens the modal, and answers handled', async () => {
     const { source } = setup()
-    assert.ok(source.matchEnter, 'the /context source registers matchEnter')
-    const outcome = await source.matchEnter({ sessionId: 'cmd-enter' }, '/context', SIGNAL)
+    assert.equal(typeof source.matchEnter, 'function', 'the /context source registers matchEnter')
+    const outcome = await source.matchEnter!({ sessionId: 'cmd-enter' }, '/context', SIGNAL)
     assert.equal(outcome, 'handled')
     assert.equal(modalStoreOf('cmd-enter').getSnapshot(), true)
     assert.deepEqual(takePendingConsume('cmd-enter'), { kind: 'bare-token', token: '/context' })
@@ -377,9 +347,9 @@ describe('matchEnter', () => {
 
   test('a line other than the bare /context is not matched', async () => {
     const { source } = setup()
-    assert.ok(source.matchEnter)
-    assert.equal(await source.matchEnter({ sessionId: 'cmd-extra' }, '/context extra', SIGNAL), undefined)
-    assert.equal(await source.matchEnter({ sessionId: 'cmd-other' }, 'hello', SIGNAL), undefined)
+    assert.equal(typeof source.matchEnter, 'function')
+    assert.equal(await source.matchEnter!({ sessionId: 'cmd-extra' }, '/context extra', SIGNAL), undefined)
+    assert.equal(await source.matchEnter!({ sessionId: 'cmd-other' }, 'hello', SIGNAL), undefined)
     assert.equal(takePendingConsume('cmd-extra'), undefined)
   })
 })
@@ -412,14 +382,13 @@ describe('highlightRuns', () => {
 
   test('re-attempts a text the loading grammar could not tokenize, and refuses an over-long line', () => {
     let calls = 0
-    const highlight: CodeHighlighter = () => { calls += 1; return undefined }
-    assert.equal(highlightRuns(highlight, 'powershell', 'Get-ChildItem -Recurse'), undefined)
-    assert.equal(highlightRuns(highlight, 'powershell', 'Get-ChildItem -Recurse'), undefined)
+    const highlight: CodeHighlighter = () => { calls += 1 }
+    assert.deepEqual([highlightRuns(highlight, 'powershell', 'Get-ChildItem -Recurse'), highlightRuns(highlight, 'powershell', 'Get-ChildItem -Recurse')], [undefined, undefined])
     assert.equal(calls, 2)
     const long = 'x'.repeat(1001)
     assert.equal(highlightRuns(highlight, 'bash', long), undefined)
     assert.equal(calls, 2)
-    assert.equal(highlightRuns(highlight, 'bash', 'ls\n' + long), undefined)
+    assert.equal(highlightRuns(highlight, 'bash', `ls\n${long}`), undefined)
     assert.equal(calls, 2)
   })
 
@@ -440,7 +409,7 @@ describe('highlightRuns', () => {
   test('drops the least recently used text past the cap', () => {
     let calls = 0
     const highlight: CodeHighlighter = () => { calls += 1; return RUNS }
-    const texts = Array.from({ length: 601 }, (_, i) => 'lru probe ' + i)
+    const texts = Array.from({ length: 601 }, (_, i) => `lru probe ${i}`)
     for (const text of texts) highlightRuns(highlight, 'bash', text)
     assert.equal(calls, 601)
     highlightRuns(highlight, 'bash', texts[0])
@@ -486,7 +455,7 @@ function stubFetch(outcome: (call: Call) => unknown): Call[] {
 }
 
 function envelope(value: unknown, status = 200): { ok: boolean; status: number; json: () => Promise<unknown> } {
-  return { ok: status === 200, status, json: async () => ({ ok: true, value }) }
+  return jsonReply({ ok: true, value }, status)
 }
 
 const decodeNumber = (value: unknown): number | null => (typeof value === 'number' ? value : null)
@@ -693,10 +662,20 @@ describe('briefOf inputs', () => {
     assert.deepEqual(briefOf(tail, tailRequests, 1)?.inputs.map(n => n.seq), [4], 'the scan stops at the request seq even past the node tail')
   })
 
-  test('a turn start and a missing previous turn field both yield no inputs row; requests without turn fields share the default turn', () => {
-    assert.deepEqual(briefOf([surfaceNodeAt(4, { cat: 'tool' }), surfaceNodeAt(5)], [req(3, { turn: 1 }), req(7, { turn: 2 })], 1)?.inputs, [])
+  test('a turn start collects what entered after the previous bar without repeating its opener; requests without turn fields share the default turn', () => {
+    const nodes = [surfaceNodeAt(4, { cat: 'tool' }), surfaceNodeAt(5), surfaceNodeAt(6, { cat: 'inject' })]
+    const brief = briefOf(nodes, [req(3, { turn: 1 }), req(7, { turn: 2 })], 1)
+    assert.deepEqual(brief?.inputs.map(n => n.seq), [4, 6])
+    assert.equal(brief?.opener?.seq, 5)
     assert.deepEqual(briefOf([], [req(3), req(7, { turn: 2 })], 1)?.inputs, [])
     assert.deepEqual(briefOf([surfaceNodeAt(4, { cat: 'tool' })], [req(3), req(7)], 1)?.inputs.map(n => n.seq), [4])
+  })
+
+  test('a leading request window scans from its opener and drops inputs when an assistant precedes the request', () => {
+    const direct = [surfaceNodeAt(1), surfaceNodeAt(2, { cat: 'skill' }), surfaceNodeAt(3, { cat: 'inject' }), surfaceNodeAt(4, { cat: 'assistant' })]
+    assert.deepEqual(briefOf(direct, [req(4, { turn: 1 })], 0)?.inputs.map(n => n.seq), [2, 3])
+    const midTurn = [...direct, surfaceNodeAt(5, { cat: 'tool' }), surfaceNodeAt(6, { cat: 'assistant' })]
+    assert.deepEqual(briefOf(midTurn, [req(6, { turn: 1 })], 0)?.inputs, [])
   })
 })
 })
@@ -821,6 +800,26 @@ describe('systemAt — the system prompt in force', () => {
     assert.deepEqual(systemAt(timeline({ systems: [] }), epoch, 20), { seq: 15, time: 1500, tokens: 42 })
     assert.equal(systemAt(timeline(), { seq: 15, time: 1500, tools: [] }, null), null, 'an epoch without a price yields none')
     assert.equal(systemAt(timeline(), null, null), null)
+  })
+
+  test('systemsAt keeps every surviving node for the list and assemble exposes them beside the aggregate', () => {
+    const data = timeline({ systems: [sys(3, 10), sys(8, 0), sys(12, 20)] })
+    assert.deepEqual(systemsAt(data, null), [sys(3, 10), sys(8, 0), sys(12, 20)])
+    assert.deepEqual(systemsAt(data, 8), [sys(3, 10)])
+    assert.equal(systemsAt(timeline(), null), null)
+
+    const live = assemble(data, null, null)
+    assert.deepEqual(live.systems, [sys(3, 10), sys(8, 0), sys(12, 20)])
+    assert.deepEqual(live.system, sys(12, 30))
+    const past = assemble(data, null, 8)
+    assert.deepEqual(past.systems, [sys(3, 10)])
+    assert.deepEqual(past.system, sys(3, 10))
+
+    const header = { seq: 15, time: 1500, systemTokens: 42, tools: [] }
+    const legacy = assemble(timeline(), { headers: [header] }, null)
+    assert.deepEqual(legacy.systems, [{ seq: 15, time: 1500, tokens: 42 }])
+    assert.deepEqual(legacy.system, { seq: 15, time: 1500, tokens: 42 })
+    assert.deepEqual(assemble(timeline(), null, null).systems, [])
   })
 })
 })

@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { BackfillHandle } from './backfill'
-import type { CachedSnapshotFace, ListRecordLike, SessionQueryFace, SnapshotProjectionsFace } from './faces'
+import { cachedFaceOf, type ListRecordLike, type SessionQueryFace, type SnapshotProjectionsFace } from './faces'
 import { corpusRevisionOf, revisionOf, type HostSession } from './overviewCorpus'
-import { identityKey, type OverviewCache } from './overviewCache'
+import { identityKey, statHostOf, type OverviewCache } from './overviewCache'
 import { withCost, type CostSource } from './cost'
 import { asRecord } from './record'
 import { failure, mountPostRoute, readBody, reply } from './postRoute'
@@ -69,7 +69,6 @@ function compactTimelineOf(value: unknown): Record<string, unknown> | undefined 
   return compact
 }
 
-
 function wantedIdsOf(body: Record<string, unknown>): Set<string> | null | undefined {
   const ids = body.ids
   if (!Array.isArray(ids)) return undefined
@@ -95,13 +94,14 @@ export function watchSnapshotRoute(
     label: 'dsh-context: snapshot route',
     handler: (c) => {
       const query = c.get('sessionQuery') as SessionQueryFace
-      const cache = c.get('sessionProjectionCache') as CachedSnapshotFace
+      const cache = cachedFaceOf(c.get('sessionProjectionCache'), c.get('sessionProjections'))
       const projections = c.get('sessionProjections') as SnapshotProjectionsFace
       const sessions = c.get('sessions') as { get(id: string): unknown }
       const listSessions = query.listSessions.bind(query)
       const snapshotOf = projections.snapshot.bind(projections)
-      const cachedOf = cache.cachedSnapshot.bind(cache)
+      const cachedOf = cache === undefined ? undefined : cache.cachedSnapshot.bind(cache)
       const getSession = sessions.get.bind(sessions)
+      const cacheHost = statHostOf(c.get('sessionPersistence'))
 
       return async (request: Request): Promise<Response> => {
         const read = await readBody(request)
@@ -128,7 +128,7 @@ export function watchSnapshotRoute(
           let sourceKey = ''
           if (ownCache !== undefined && candidates.size > 0) {
             try {
-              const loaded = await ownCache.load(candidates)
+              const loaded = await ownCache.load(candidates, undefined, cacheHost)
               materialized = loaded.sessions
               stale = loaded.rebuild
               const sources = [...loaded.identities].map(([id, identity]) => `${id}\u0000${identityKey(identity)}`)
@@ -140,7 +140,7 @@ export function watchSnapshotRoute(
           const pricingKey = cost === undefined ? '' : cost.ready() ? `ready${cost.version?.() ?? 0}` : 'cold'
           const revision = revisionOf([baseRevision, sourceKey, pricingKey])
           if (requestedRevision !== undefined && requestedRevision === revision
-            && servedRequests !== null && servedRequests.revision === revision && servedRequests.keys.has(servedKey)) {
+            && servedRequests?.revision === revision && servedRequests.keys.has(servedKey)) {
             return reply({ ok: true, value: {}, revision, unchanged: true })
           }
           const values: Record<string, Record<string, unknown>> = {}
@@ -157,11 +157,8 @@ export function watchSnapshotRoute(
                 const materialization = materialized.get(id)?.materialization
                 if (materialization !== undefined) {
                   const timeline = asRecord(materialization.values.contextTimeline)
-                  served = {
-                    ...materialization.values,
-                    ...(timeline === null ? {} : { contextTimeline: withCost(cost, timeline) }),
-                  }
-                } else if (!stale.has(id)) {
+                  served = { ...materialization.values, ...(timeline === null ? {} : { contextTimeline: withCost(cost, timeline) }) }
+                } else if (!stale.has(id) && cachedOf !== undefined) {
                   served = asRecord(cachedOf(header, SNAPSHOT_KEYS)?.values)
                 }
               }

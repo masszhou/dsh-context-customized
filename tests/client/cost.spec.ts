@@ -89,11 +89,7 @@ describe('the model-side resolution tiers', () => {
   test('tier: vendor, org, family, and carrier signals resolve; an unmatchable org and model price nothing', () => {
     assert.deepEqual(priceOf(VENDOR_B, 'claude', 'claude-sonnet-5'), ANTHROPIC_RATE)
     assert.deepEqual(priceOf(VENDOR_B, 'codex', 'claude-sonnet-5'), ANTHROPIC_RATE, 'the proxy route spells no vendor')
-    const orgBook = bookOf({
-      deepseek: { 'deepseek-v4-pro': PRO },
-      gateway: { 'deepseek-v4-pro': KIMI },
-      acme: { 'acme/model-1': K3 },
-    })
+    const orgBook = bookOf({ deepseek: { 'deepseek-v4-pro': PRO }, gateway: { 'deepseek-v4-pro': KIMI }, acme: { 'acme/model-1': K3 } })
     assert.deepEqual(priceOf(orgBook, 'together', 'deepseek-ai/DeepSeek-V4-Pro'), PRO, 'deepseek-ai resolves to the deepseek branch')
     assert.deepEqual(priceOf(orgBook, 'unknown', 'acme/model-1'), K3, 'an org naming its own provider resolves on the full id')
     assert.equal(priceOf(orgBook, 'together', 'zzz-org/Mystery'), null, 'an org and model nothing matches price nothing')
@@ -117,10 +113,7 @@ describe('the model-side resolution tiers', () => {
   })
 
   test('unaccounted candidates never win by rate majority alone; float noise counts as agreement', () => {
-    const disagree = bookOf({
-      a: { 'x': { hit: 1, miss: 1, write: 1, out: 1 } },
-      b: { 'x': { hit: 2, miss: 2, write: 2, out: 2 } },
-    })
+    const disagree = bookOf({ a: { 'x': { hit: 1, miss: 1, write: 1, out: 1 } }, b: { 'x': { hit: 2, miss: 2, write: 2, out: 2 } } })
     assert.equal(priceOf(disagree, '', 'x'), null, 'two disagreeing vendors refuse')
     const majority = bookOf({
       a: { 'x': { hit: 1, miss: 1, write: 1, out: 1 } },
@@ -141,29 +134,16 @@ describe('the model-side resolution tiers', () => {
     assert.deepEqual(priceOf(VENDOR_B, 'unknown', 'ZZZ/Gpt-Oss-120B'), KIMI, 'the segment lookup is case-insensitive too')
     const R1 = { hit: 1, miss: 1, write: 1, out: 1 }
     const R2 = { hit: 2, miss: 2, write: 2, out: 2 }
-    const org = bookOf({
-      xx: { 'm': R1 },
-      'xx-ai': { 'm': R2 },
-    })
+    const org = bookOf({ xx: { 'm': R1 }, 'xx-ai': { 'm': R2 } })
     assert.deepEqual(priceOf(org, '', 'xx-ai/m'), R2, 'the org segment names a real branch')
-    const prefix = bookOf({
-      x: { 'x-y-z': R1 },
-      'x-y': { 'x-y-z': R2 },
-    })
+    const prefix = bookOf({ x: { 'x-y-z': R1 }, 'x-y': { 'x-y-z': R2 } })
     assert.equal(priceOf(prefix, '', 'x-y-z'), null, 'prefix-shaped suffixes still refuse')
-    const agree = bookOf({
-      x: { 'x-y-z': R1 },
-      'x-y': { 'x-y-z': R1 },
-    })
+    const agree = bookOf({ x: { 'x-y-z': R1 }, 'x-y': { 'x-y-z': R1 } })
     assert.deepEqual(priceOf(agree, '', 'x-y-z'), R1, 'a unanimous suffix tier carries the rate')
   })
 
   test('hostile branches and partial rate entries are skipped at lookup', () => {
-    const hostile = bookOf({
-      junk: ['nope'],
-      broken: { 'x': 'nope' },
-      good: { 'x': KIMI },
-    } as unknown as ModelPrices)
+    const hostile = bookOf({ junk: ['nope'], broken: { 'x': 'nope' }, good: { 'x': KIMI } } as unknown as ModelPrices)
     assert.deepEqual(priceOf(hostile, '', 'x'), KIMI)
     assert.equal(priceOf(hostile, '', 'y'), null)
     assert.equal(priceOf(hostile, 'broken', 'x'), null, 'a broken rate inside the routed branch is skipped')
@@ -192,10 +172,7 @@ describe('billedTokensOf (the token face of the billed buckets)', () => {
   })
 
   test('hostile branches skip, the estimator’s own resilience', () => {
-    const usage = {
-      junk: 5,
-      p: { m: 'garbage', m2: { peak: null, off: { uncached: 'x', cacheRead: 7 } } },
-    } as unknown as SessionCostUsage
+    const usage = { junk: 5, p: { m: 'garbage', m2: { peak: null, off: { uncached: 'x', cacheRead: 7 } } } } as unknown as SessionCostUsage
     assert.equal(billedTokensOf(usage), 7)
   })
 })
@@ -210,21 +187,18 @@ describe('estimateSessionCost', () => {
   })
 
   test('a provider id the registry does not know still prices by model id', () => {
-    close(estimateSessionCost({ unmapped: { 'deepseek-v4-flash': { peak: bucket(0, M, 0, 0) } } }, BOOK_B, 'usd'), 0.15)
+    close(estimateSessionCost({ unmapped: { 'deepseek-v4-flash': { peak: bucket(0, M, 0, 0) } } }, BOOK_B, 'usd'), 0.3)
   })
 
   test('prices every period bucket at its own rate (hit / miss / write / out)', () => {
     const usage = {
-      'deepseek-official': {
-        'deepseek-v4-flash': { off: bucket(M, M, M, M) },
-        'deepseek-v4-pro': { off: bucket(M, M, M, M) },
-      },
+      'deepseek-official': { 'deepseek-v4-flash': { off: bucket(M, M, M, M) }, 'deepseek-v4-pro': { off: bucket(M, M, M, M) } },
       'kimi-coding': { 'kimi-k2.7-code': { peak: bucket(0, M, 0, M) } },
     }
     close(estimateSessionCost(usage, BOOK_B, 'usd'), 0.903 + (0.003625 + 0.435 + 0.435 + 0.87) + 0.95 + 4)
   })
 
-  test('peak buckets price at twice the book rate for DeepSeek only', () => {
+  test('peak buckets price at twice the book rate for official DeepSeek faces only', () => {
     const split = { peak: bucket(0, M, 0, 0), off: bucket(0, M, 0, 0) }
     close(estimateSessionCost({ 'deepseek-official': { 'deepseek-v4-flash': split } }, BOOK_B, 'usd'), 0.3 + 0.15)
     close(
@@ -296,28 +270,17 @@ describe('mergeCostUsage', () => {
       'kimi-coding': { broken: null, 'kimi-k2.7-code': { peak: 'junk', off: bucket(0, M, 0, 0) } },
     } as unknown as Record<string, never>
     const merged = mergeCostUsage(a, hostile)
-    assert.deepEqual(merged, {
-      'deepseek-official': { 'deepseek-v4-flash': { peak: bucket(M, 0, 0, 0) } },
-      'kimi-coding': { 'kimi-k2.7-code': { off: bucket(0, M, 0, 0) } },
-    })
+    assert.deepEqual(merged, { 'deepseek-official': { 'deepseek-v4-flash': { peak: bucket(M, 0, 0, 0) } }, 'kimi-coding': { 'kimi-k2.7-code': { off: bucket(0, M, 0, 0) } } })
     assert.deepEqual(a, { 'deepseek-official': { 'deepseek-v4-flash': { peak: bucket(M, 0, 0, 0) } } }, 'the source usage stays untouched')
   })
 })
 
 describe('priceFaceOf', () => {
   test('names the registry face every resolution path lands on', () => {
-    assert.deepEqual(priceFaceOf(BOOK_B, 'deepseek-official', 'deepseek-v4-flash'), {
-      pid: 'deepseek', mid: 'deepseek-v4-flash', rate: FLASH, via: 'provider-alias', confidence: 'high',
-    })
-    assert.deepEqual(priceFaceOf(BOOK_B, 'kimi-coding', 'k3'), {
-      pid: 'moonshotai', mid: 'kimi-k3', rate: K3, via: 'provider-alias', confidence: 'high',
-    }, 'the suffix path names the full registry spelling')
-    assert.deepEqual(priceFaceOf(BOOK_B, 'future-gateway', 'deepseek-v4-pro'), {
-      pid: 'deepseek', mid: 'deepseek-v4-pro', rate: PRO, via: 'family', confidence: 'medium',
-    })
-    assert.deepEqual(priceFaceOf(BOOK_B, 'any-gateway', 'kimi-k2.7-code'), {
-      pid: 'moonshotai', mid: 'kimi-k2.7-code', rate: KIMI, via: 'family', confidence: 'medium',
-    })
+    assert.deepEqual(priceFaceOf(BOOK_B, 'deepseek-official', 'deepseek-v4-flash'), { pid: 'deepseek', mid: 'deepseek-v4-flash', rate: FLASH, via: 'provider-alias', confidence: 'high' })
+    assert.deepEqual(priceFaceOf(BOOK_B, 'kimi-coding', 'k3'), { pid: 'moonshotai', mid: 'kimi-k3', rate: K3, via: 'provider-alias', confidence: 'high' }, 'the suffix path names the full registry spelling')
+    assert.deepEqual(priceFaceOf(BOOK_B, 'future-gateway', 'deepseek-v4-pro'), { pid: 'deepseek', mid: 'deepseek-v4-pro', rate: PRO, via: 'family', confidence: 'medium' })
+    assert.deepEqual(priceFaceOf(BOOK_B, 'any-gateway', 'kimi-k2.7-code'), { pid: 'moonshotai', mid: 'kimi-k2.7-code', rate: KIMI, via: 'family', confidence: 'medium' })
     assert.equal(priceFaceOf(BOOK_B, '', 'mystery'), null)
     assert.equal(priceFaceOf(null, 'deepseek-official', 'deepseek-v4-flash'), null)
   })
@@ -391,13 +354,9 @@ describe('canonical authority and branch dialects', () => {
     assert.equal(priceFaceOf(CANON_BOOK, 'openai', 'gpt-5.6-sol')?.pid, 'openai')
     assert.equal(priceFaceOf(CANON_BOOK, 'anthropic', 'claude-sonnet-5-5')?.pid, 'anthropic')
     assert.deepEqual(priceFaceOf(CANON_BOOK, 'anthropic', 'claude-sonnet-5.5'), { pid: 'anthropic', mid: 'claude-sonnet-5-5', rate: ANTHROPIC_RATE, via: 'branch-normalized', confidence: 'medium', canonical: 'anthropic/claude-sonnet-5-5' })
-    assert.deepEqual(priceFaceOf(CANON_BOOK, 'opencode', 'claude-sonnet-5'), {
-      pid: 'opencode', mid: 'claude-sonnet-5', rate: OPENCODE_RATE, via: 'direct', confidence: 'high', canonical: 'anthropic/claude-sonnet-5',
-    })
+    assert.deepEqual(priceFaceOf(CANON_BOOK, 'opencode', 'claude-sonnet-5'), { pid: 'opencode', mid: 'claude-sonnet-5', rate: OPENCODE_RATE, via: 'direct', confidence: 'high', canonical: 'anthropic/claude-sonnet-5' })
     assert.equal(priceFaceOf(CANON_BOOK, 'opencode', 'kimi-k3')?.pid, 'opencode')
-    assert.deepEqual(priceFaceOf(CANON_BOOK, 'opencode-go', 'glm-5.3'), {
-      pid: 'opencode-go', mid: 'glm-5.3', rate: ZHIPU_RATE, via: 'direct', confidence: 'high', canonical: 'zhipuai/glm-5.3',
-    })
+    assert.deepEqual(priceFaceOf(CANON_BOOK, 'opencode-go', 'glm-5.3'), { pid: 'opencode-go', mid: 'glm-5.3', rate: ZHIPU_RATE, via: 'direct', confidence: 'high', canonical: 'zhipuai/glm-5.3' })
     assert.equal(priceFaceOf(CANON_BOOK, 'fireworks', 'model-1')?.pid, 'fireworks-ai')
     assert.equal(priceFaceOf(CANON_BOOK, 'together', 'model-1')?.pid, 'togetherai')
     assert.equal(priceFaceOf(CANON_BOOK, 'vercel-ai-gateway', 'model-1')?.pid, 'vercel')
@@ -465,10 +424,7 @@ describe('canonical authority and branch dialects', () => {
   })
 
   test('priceLookupsOf keeps priced and unpriced faces distinct', () => {
-    const usage = {
-      codex: { 'gpt-5.6-sol': { off: bucket(0, M, 0, 0) } },
-      unknown: { private: { off: bucket(0, M, 0, 0) } },
-    }
+    const usage = { codex: { 'gpt-5.6-sol': { off: bucket(0, M, 0, 0) } }, unknown: { private: { off: bucket(0, M, 0, 0) } } }
     const lookups = priceLookupsOf(usage, CANON_BOOK)
     assert.equal(lookups.length, 2)
     assert.equal(lookups[0].face?.pid, 'openai')
@@ -551,10 +507,7 @@ const FIXTURE = {
     npm: '@ai-sdk/openai-compatible',
     models: { 'claude-sonnet-5': { cost: { input: 2, output: 10, cache_read: 0.2, cache_write: 2.5 } } },
   },
-  foreign: {
-    npm: '@ai-sdk/openai',
-    models: { 'claude-sonnet-5': { cost: { input: 9, output: 9, cache_read: 9, cache_write: 9 } } },
-  },
+  foreign: { npm: '@ai-sdk/openai', models: { 'claude-sonnet-5': { cost: { input: 9, output: 9, cache_read: 9, cache_write: 9 } } } },
   moonshotai: { models: { 'kimi-k2.7-code': { cost: { input: 1.9, output: 8, cache_read: 0.38, cache_write: 3 } } } },
   minimax: { models: { 'broken-input': { cost: { input: 'junk', output: 2 } } } },
   zhipuai: { models: 'nope' },
@@ -613,9 +566,7 @@ describe('pricesBookOf', () => {
     })
     assert.ok(book !== null)
     assert.deepEqual(book.canonicalIds, { p: { a: 'lab/a', b: 'lab/b' } })
-    assert.deepEqual(priceFaceOf(book, 'unknown', 'a'), {
-      pid: 'lab', mid: 'a', rate: { hit: 9, miss: 9, write: 9, out: 9 }, via: 'canonical-maker', confidence: 'high',
-    })
+    assert.deepEqual(priceFaceOf(book, 'unknown', 'a'), { pid: 'lab', mid: 'a', rate: { hit: 9, miss: 9, write: 9, out: 9 }, via: 'canonical-maker', confidence: 'high' })
     assert.deepEqual(priceResolutionOf(book, 'p', 'nope'), { kind: 'unpriced', miss: { reason: 'model-unknown' } })
     const split = pricesBookOf({
       p: {
@@ -650,7 +601,6 @@ describe('formatPriceRate', () => {
     assert.equal(formatPriceRate(0.1, 'usd'), '$0.10')
   })
 })
-
 
 describe('priceResolutionOf memoization', () => {
   test('repeated lookups on the same book return the same resolution; a fresh book re-resolves', () => {
@@ -858,7 +808,7 @@ describe('timelineOf — host cost reads', () => {
         usd: 1.25,
         ready: true,
         faces: [
-          { provider: 'deepseek', model: 'deepseek-v4-flash', rate, via: 'direct', confidence: 'high', canonical: 'deepseek/deepseek-v4-flash' },
+          { provider: 'deepseek', model: 'deepseek-v4-flash', rate, via: 'direct', confidence: 'high', canonical: 'deepseek/deepseek-v4-flash', deepseekPeak: true },
           { provider: 'zhipuai', model: 'glm-5.3-flash', rate, via: 'family', confidence: 'medium', canonical: 7 },
           { provider: 7, model: 'bad', rate },
           'junk',
@@ -875,15 +825,11 @@ describe('timelineOf — host cost reads', () => {
     assert.equal(read?.usd, 1.25)
     assert.equal(read?.ready, true)
     assert.equal(read?.faces?.length, 2)
-    assert.deepEqual(read?.faces?.[0], {
-      provider: 'deepseek', model: 'deepseek-v4-flash', rate, via: 'direct', confidence: 'high', canonical: 'deepseek/deepseek-v4-flash',
-    })
+    assert.deepEqual(read?.faces?.[0], { provider: 'deepseek', model: 'deepseek-v4-flash', rate, via: 'direct', confidence: 'high', canonical: 'deepseek/deepseek-v4-flash', deepseekPeak: true })
     assert.equal(read?.faces?.[1].via, 'family')
     assert.equal(read?.faces?.[1].confidence, 'medium')
     assert.equal(read?.faces?.[1].canonical, undefined, 'a hostile canonical is dropped, the face survives')
-    assert.deepEqual(read?.misses?.map(miss => [miss.provider, miss.reason]), [
-      ['mystery', 'ambiguous'], ['ghost', 'model-unknown'],
-    ], 'entries with a missing provider/model/reason drop')
+    assert.deepEqual(read?.misses?.map(miss => [miss.provider, miss.reason]), [['mystery', 'ambiguous'], ['ghost', 'model-unknown']], 'entries with a missing provider/model/reason drop')
     assert.equal(read?.misses?.[0].candidates, 2)
     assert.equal(read?.misses?.[1].candidates, undefined, 'a negative candidate count drops while the miss survives')
   })
@@ -932,6 +878,11 @@ describe('timelineOf — host cost reads', () => {
       },
     })
     assert.deepEqual(hostileFaces?.costRead, { usd: 1, ready: true })
+    const badPeak = timelineOf({
+      ...base,
+      costRead: { usd: 7, ready: true, faces: [{ provider: 'p', model: 'm', rate: { hit: 1, miss: 1, write: 1, out: 1 }, via: 'direct', confidence: 'high', deepseekPeak: false }] },
+    })
+    assert.equal(badPeak?.costRead?.faces?.[0].deepseekPeak, undefined)
     const fastMisses = timelineOf({
       ...base,
       costRead: { usd: 2, ready: true, misses: [{ provider: 'a', model: 'b', reason: 'ambiguous', candidates: 2 }] },
@@ -947,10 +898,7 @@ describe('timelineOf — host cost reads', () => {
       costRead: { usd: 5, ready: true, faces: [{ provider: 'p', model: 'm', rate, via: 7, confidence: 'high' }] },
     })
     assert.deepEqual(viaHostile?.costRead, { usd: 5, ready: true })
-    const missHostile = timelineOf({
-      ...base,
-      costRead: { usd: 6, ready: true, misses: [null, { provider: 'p', model: 'm' }] },
-    })
+    const missHostile = timelineOf({ ...base, costRead: { usd: 6, ready: true, misses: [null, { provider: 'p', model: 'm' }] } })
     assert.deepEqual(missHostile?.costRead, { usd: 6, ready: true })
     const fastBoth = timelineOf({
       ...base,

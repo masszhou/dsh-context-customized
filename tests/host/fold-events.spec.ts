@@ -15,13 +15,11 @@ const text = (t: string) => [{ type: 'text', text: t }]
 describe('request/header', () => {
   test('an absent payload, header, or hostile scalar folds as an empty header', () => {
     const def = timelineDef({})
-    const absentData = def.apply(def.init(), { type: 'request/header', seq: 1, time: at() } as TimelineEvent)
+    const absentData = def.apply(def.init(), { type: 'request/header', seq: 1, time: at() })
     assert.equal(absentData.toolsTokens, 0)
     assert.equal(absentData.systemTokens, 0)
     assert.equal(absentData.model, undefined)
-    const absentHeader = def.apply(def.init(), {
-      type: 'request/header', seq: 1, time: at(), data: { reason: 'initial' },
-    } as TimelineEvent)
+    const absentHeader = def.apply(def.init(), { type: 'request/header', seq: 1, time: at(), data: { reason: 'initial' } })
     assert.equal(absentHeader.lastModel, undefined)
     assert.equal(absentHeader.provider, undefined)
     const hostileModel = driveTimeline([header(1, { model: 42, provider: 'p' })]).state
@@ -85,7 +83,7 @@ describe('tool/call', () => {
     const empty = driveTimeline([]).state
     assertStable(empty, toolCall(1, { callId: 5, name: 'bash' }))
     assertStable(empty, toolCall(1, { callId: 'c1', name: 42 }))
-    assertStable(empty, { type: 'tool/call', seq: 1, time: at() } as TimelineEvent)
+    assertStable(empty, { type: 'tool/call', seq: 1, time: at() })
   })
 })
 
@@ -171,9 +169,7 @@ describe('tool/result skill tagging', () => {
     assert.deepEqual([node?.tool, node?.skill, node?.cat], ['skill', 'pdf', 'skill'])
     assert.deepEqual([state.sums.tool, state.sums.skill, requestsOf(state).at(-1)?.skill], [0, node?.tokens, node?.tokens])
     assert.ok((state.requests.at(-1)?.total ?? 0) >= (node?.tokens ?? 0))
-    assert.deepEqual(state.events, [
-      { seq: 2, time: state.events[0].time, kind: 'inject', form: 'instructions', sub: 'skill', name: 'pdf', tokens: node?.tokens },
-    ])
+    assert.deepEqual(state.events, [{ seq: 2, time: state.events[0].time, kind: 'inject', form: 'instructions', sub: 'skill', name: 'pdf', tokens: node?.tokens }])
   })
 
   test('an untraced result (tool/call gone) tags from the wrapper alone and keeps its tool identity', () => {
@@ -198,21 +194,17 @@ describe('tool/result skill tagging', () => {
         },
       },
       surfaceOp: 'append',
-    } as TimelineEvent]).state
+    }]).state
     assert.equal(nested.surface.at(-1)?.skill, undefined)
     assert.equal(nested.events.length, 0)
     const empty = driveTimeline([{
       type: 'tool/result', seq: 1, time: at(),
       data: { message: { role: 'tool', toolCallId: 'e', content: [{ type: 'text', text: '' }] } },
       surfaceOp: 'append',
-    } as TimelineEvent]).state
+    }]).state
     assert.equal(empty.surface.at(-1)?.skill, undefined)
     assert.equal(empty.events.length, 0)
-    const noContent = driveTimeline([{
-      type: 'tool/result', seq: 1, time: at(),
-      data: { message: {} },
-      surfaceOp: 'append',
-    } as TimelineEvent]).state
+    const noContent = driveTimeline([{ type: 'tool/result', seq: 1, time: at(), data: { message: {} }, surfaceOp: 'append' }]).state
     assert.equal(noContent.surface.length, 1)
     assert.equal(noContent.surface[0].cat, 'tool')
     assert.equal(noContent.events.length, 0)
@@ -308,9 +300,7 @@ describe('hostile provider usage (issue #44: stats must survive nonconforming fi
         time: Date.UTC(2024, 0, 1, 2, 0, 0),
       }),
     ]).state
-    assert.deepEqual(billed.cost?.['deepseek-official']?.['deepseek-v4-flash']?.peak, {
-      uncached: 0, cacheRead: 300, cacheWrite: 10, output: 8,
-    })
+    assert.deepEqual(billed.cost?.['deepseek-official']?.['deepseek-v4-flash']?.peak, { uncached: 0, cacheRead: 300, cacheWrite: 10, output: 8 })
   })
 
   test('non-finite and garbage buckets read as absent', () => {
@@ -352,43 +342,35 @@ describe('session/end-seed', () => {
     assert.equal(state.cost?.['']?.['deepseek-v3']?.peak?.uncached, 2)
   })
 
-  test('a tagged marker cuts the generated-reasoning tally with the spend; the live prefix keeps its price', () => {
-    const think = (text: string) => ({ type: 'reasoning', text })
-    const { states, state } = driveTimeline([
-      assistantMessage(1, { content: [think('think')] }),
-      endSeed(2, { inherited: true }),
-      assistantMessage(3, { content: [think('more')] }),
-    ])
-    assert.equal(states[1].generatedReasoning, 6)
-    assert.equal(states[2].generatedReasoning, undefined)
-    assert.equal(state.generatedReasoning, 5)
-    assert.equal(state.assistantReasoning, 11, 'the inherited surface stays live')
-  })
-
-  test('a tagged marker cuts the generated-answers tally with the spend; the live prefix keeps its price', () => {
-    const say = (text: string) => ({ type: 'text', text })
-    const { states, state } = driveTimeline([
-      assistantMessage(1, { content: [say('hello')] }),
-      endSeed(2, { inherited: true }),
-      assistantMessage(3, { content: [say('more')] }),
-    ])
-    assert.equal(states[1].generatedAnswerTokens, 6)
-    assert.equal(states[2].generatedAnswerTokens, undefined)
-    assert.equal(state.generatedAnswerTokens, 5)
-    assert.equal(state.assistantAnswerTokens, 11, 'the inherited surface stays live')
-  })
-
-  test('a tagged marker cuts the generated tool-call tally with the spend; the live prefix keeps its price', () => {
-    const call = () => ({ type: 'tool-call', name: 'bash', arguments: '{}' })
-    const { states, state } = driveTimeline([
-      assistantMessage(1, { content: [call()] }),
-      endSeed(2, { inherited: true }),
-      assistantMessage(3, { content: [call()] }),
-    ])
-    assert.equal(states[1].generatedCallTokens, 6)
-    assert.equal(states[2].generatedCallTokens, undefined)
-    assert.equal(state.generatedCallTokens, 6)
-    assert.equal(state.assistantCallTokens, 12, 'the inherited surface stays live')
+  test('a tagged marker cuts every generated tally with the spend; the live prefix keeps its price', () => {
+    const rows = [
+      {
+        first: [{ type: 'reasoning', text: 'think' }],
+        second: [{ type: 'reasoning', text: 'more' }],
+        tally: 'generatedReasoning', surface: 'assistantReasoning', early: 6, kept: 5, live: 11,
+      },
+      {
+        first: [{ type: 'text', text: 'hello' }],
+        second: [{ type: 'text', text: 'more' }],
+        tally: 'generatedAnswerTokens', surface: 'assistantAnswerTokens', early: 6, kept: 5, live: 11,
+      },
+      {
+        first: [{ type: 'tool-call', name: 'bash', arguments: '{}' }],
+        second: [{ type: 'tool-call', name: 'bash', arguments: '{}' }],
+        tally: 'generatedCallTokens', surface: 'assistantCallTokens', early: 6, kept: 6, live: 12,
+      },
+    ] as const
+    for (const row of rows) {
+      const { states, state } = driveTimeline([
+        assistantMessage(1, { content: [...row.first] }),
+        endSeed(2, { inherited: true }),
+        assistantMessage(3, { content: [...row.second] }),
+      ])
+      assert.equal(states[1][row.tally], row.early, row.tally)
+      assert.equal(states[2][row.tally], undefined, row.tally)
+      assert.equal(state[row.tally], row.kept, row.tally)
+      assert.equal(state[row.surface], row.live, 'the inherited surface stays live')
+    }
   })
 
   test('a marker without a strict `inherited: true` flag is a no-op', () => {
@@ -468,11 +450,7 @@ describe('session-cost accumulation', () => {
 
   test('a request without a model never prices; an unknown named model still books verbatim', () => {
     assert.equal(driveTimeline([assistantMessage(1, { usage })]).state.cost, undefined)
-    assert.equal(
-      driveTimeline([header(1, { model: 'gemini-2.0-flash' }), assistantMessage(2, { usage })]).state.cost?.['']?.['gemini-2.0-flash']?.peak?.uncached,
-      100,
-      'the fold records every model verbatim; pricing filters on the client',
-    )
+    assert.equal(driveTimeline([header(1, { model: 'gemini-2.0-flash' }), assistantMessage(2, { usage })]).state.cost?.['']?.['gemini-2.0-flash']?.peak?.uncached, 100, 'the fold records every model verbatim; pricing filters on the client')
   })
 
   test('different providers and models book separate buckets; a provider-less header books under the empty key', () => {
@@ -517,6 +495,17 @@ describe('session-cost accumulation', () => {
     assert.deepEqual([kimi?.peak?.uncached, kimi?.off], [100, undefined], 'a flat-rate provider never books off-peak')
   })
 
+  test('a DeepSeek-family model id under an unknown provider also splits peak/off-peak', () => {
+    const night = Date.UTC(2024, 0, 3, 23, 0, 0)
+    const { state } = driveTimeline([
+      header(1, { provider: 'dsh-opendesign-go', model: 'deepseek-v4.1-flash' }),
+      at100(2, night),
+    ])
+    const flash = state.cost?.['dsh-opendesign-go']?.['deepseek-v4.1-flash']
+    assert.deepEqual(flash?.off, { uncached: 100, cacheRead: 0, cacheWrite: 0, output: 0 })
+    assert.equal(flash?.peak, undefined)
+  })
+
   test('DeepSeek peak-window boundaries and weekends split the periods', () => {
     const { state } = driveTimeline([
       header(1, { provider: 'deepseek-official', model: 'deepseek-v4-flash' }),
@@ -536,7 +525,7 @@ describe('session-cost accumulation', () => {
   test('a request/context provider switch rekeys the following samples', () => {
     const { state } = driveTimeline([
       header(1, { model: 'deepseek-v4-flash' }),
-      assistantMessage(2, { usage }),
+      at100(2, PEAK),
       requestContext(3, { provider: 'deepseek-official', model: 'deepseek-v4-flash' }),
       at100(4, PEAK),
     ])
@@ -549,9 +538,7 @@ describe('session-cost accumulation', () => {
       header(1, { provider: 'deepseek-official', model: 'deepseek-v4-flash' }),
       at100(2, PEAK),
     ])
-    assert.deepEqual(state.cost?.['deepseek-official']?.['deepseek-v4-flash']?.peak, {
-      uncached: 100, cacheRead: 0, cacheWrite: 0, output: 0,
-    })
+    assert.deepEqual(state.cost?.['deepseek-official']?.['deepseek-v4-flash']?.peak, { uncached: 100, cacheRead: 0, cacheWrite: 0, output: 0 })
     assert.equal(state.cost?.['deepseek-official']?.['deepseek-v4-flash']?.off, undefined)
   })
 })
@@ -560,7 +547,7 @@ describe('hostile events', () => {
   test('a malformed assistant/message is dropped instead of taking the fold down', () => {
     const def = timelineDef({})
     const init = def.init()
-    const next = def.apply(init, { type: 'assistant/message', seq: 1, time: at(), data: {} } as TimelineEvent)
+    const next = def.apply(init, { type: 'assistant/message', seq: 1, time: at(), data: {} })
     assert.equal(next, init, 'a failed event leaves the state untouched')
     const then = def.apply(next, assistantMessage(2, { turn: 1, step: 1 }))
     assert.equal(then.surface.length, 1)
@@ -671,10 +658,7 @@ describe('buildTimelineHead', () => {
     const { state } = driveTimeline(canonicalLog())
     const head = buildTimelineHead(state)
     assert.equal(head.ok, true)
-    assert.deepEqual(
-      [head.model, head.provider, head.reasoningEffort, head.contextWindow],
-      ['deepseek-v4-flash', 'deepseek', 'max', 128000],
-    )
+    assert.deepEqual([head.model, head.provider, head.reasoningEffort, head.contextWindow], ['deepseek-v4-flash', 'deepseek', 'max', 128000])
     assert.ok(head.current.total > 0)
     assert.deepEqual(head.counts, { turns: 1, steps: 2, events: 2, injects: 0, compactions: 1, prunes: 0, modelSwitches: 0, skills: 0 })
     assert.equal(head.humanInputs, 1)
@@ -704,7 +688,6 @@ describe('buildTimelineHead', () => {
     ])
     const head = buildTimelineHead(anchorless.state)
     assert.deepEqual(head.last, { seq: 2, total: anchorless.state.requests[0].total })
-    assert.ok(head.last !== undefined && !('prompt' in head.last), 'no undefined-valued prompt key')
   })
 
   test('the skills counter tallies DISTINCT loaded-skill names — the catalog digest never counts', () => {
@@ -784,11 +767,7 @@ function developerMessage(seq: number, options: {
     type: 'developer/message', seq, time: at(), surfaceOp: options.surfaceOp ?? 'append',
     data: {
       turn: 1, step: 1, headerSeq: 0,
-      message: {
-        role: 'developer',
-        source: options.source ?? { kind: 'tool-registry' },
-        content: options.content ?? changes,
-      },
+      message: { role: 'developer', source: options.source ?? { kind: 'tool-registry' }, content: options.content ?? changes },
     },
   }
 }

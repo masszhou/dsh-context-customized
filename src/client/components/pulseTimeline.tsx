@@ -32,7 +32,7 @@ import {
   type PulseLaneStats,
   type PulseTimelineItem,
 } from '../pulseModel'
-import { containHorizontalOverscroll } from '../overscroll'
+import { containHorizontalOverscroll, wheelScrollVertically } from '../overscroll'
 import { scrollToPos, settleReveal } from '../revealScroll'
 import type { ViewKit } from '../viewkit'
 import { rowWindowFor, useColumnWindow, type RowRange } from './useRowWindow'
@@ -54,8 +54,10 @@ interface PulseTimelineProps {
   selectedAgent: string | null
   selectedEventKey: string | null
   selectedDelegationKey: string | null
+  taskFilterId: string | null
   query: string
   currency: CostCurrency
+  runningOnlyIds: ReadonlySet<string> | null
   pending: boolean
   totalRecords?: number | null
   agentOf: (party: string) => CommsAgent
@@ -65,6 +67,7 @@ interface PulseTimelineProps {
   onHoverTask: (id: string | null) => void
   onRevealTask: (id: string) => void
   onQuery: (query: string) => void
+  onTaskFilter: (id: string | null) => void
   onEnter: (id: string) => void
   t: ViewKit['t']
 }
@@ -86,18 +89,19 @@ function clampTop(el: HTMLDivElement, start: number, end: number): number | unde
   return undefined
 }
 
-export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelineProps): ReactElement {
+export const PulseTimeline = memo((props: PulseTimelineProps): ReactElement => {
   const { t } = props
   const [showQuiet, setShowQuiet] = useState(false)
   const [anchor, setAnchor] = useState<'first' | 'latest'>('first')
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
-  const [taskFilterId, setTaskFilterId] = useState<string | null>(null)
+  const taskFilterId = props.taskFilterId
   const taskFiltered = taskFilterId !== null
   const [hoveredLane, setHoveredLane] = useState<string | null>(null)
   const [laneScopeState, setLaneScopeState] = useState<{ from: number; to: number } | null>(null)
   const laneHovered = (id: string): boolean => props.hoveredAgent === id || hoveredLane === id
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const labelRowsRef = useRef<HTMLDivElement | null>(null)
+  const labelsRef = useRef<HTMLDivElement | null>(null)
   const timelineItems = useMemo(
     () => pulseTimelineItemsOf(props.rows, props.delegations),
     [props.rows, props.delegations],
@@ -107,11 +111,15 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
     () => pulseTaskLaneIdsOf(timelineItems, tasksByAgent, taskFilterId),
     [taskFilterId, tasksByAgent, timelineItems],
   )
+  const laneCandidates = useMemo(() => {
+    const ids = props.runningOnlyIds
+    return ids === null ? props.lanes : props.lanes.filter(lane => ids.has(lane.agent.id))
+  }, [props.lanes, props.runningOnlyIds])
   const laneView = useMemo(
     () => pulseLaneVisibility(
-      props.lanes, props.scopedRows, props.links, props.selectedAgent, props.query, showQuiet || taskFiltered,
+      laneCandidates, props.scopedRows, props.links, props.selectedAgent, props.query, showQuiet || taskFiltered,
     ),
-    [props.lanes, props.links, props.query, props.scopedRows, props.selectedAgent, showQuiet, taskFiltered],
+    [laneCandidates, props.links, props.query, props.scopedRows, props.selectedAgent, showQuiet, taskFiltered],
   )
   const visibleIds = useMemo(
     () => taskLanes === null ? laneView.visible : laneView.visible.filter(id => taskLanes.has(id)),
@@ -119,7 +127,11 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
   )
   const matchedIds = laneView.matched
   const laneIds = useMemo(() => new Set(visibleIds), [visibleIds])
-  const laneRecords = useMemo(() => timelineItems.filter(item => laneIds.has(item.to)), [laneIds, timelineItems])
+  const laneRecords = useMemo(
+    () => timelineItems.filter(item => laneIds.has(item.to)
+      && (props.runningOnlyIds === null || laneIds.has(item.from))),
+    [laneIds, props.runningOnlyIds, timelineItems],
+  )
   const taskAt = useMemo(() => {
     const map = new Map<string, FleetTeamTask>()
     for (const item of laneRecords) {
@@ -166,10 +178,12 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
     for (const lane of props.lanes) if (lane.stats !== undefined) map.set(lane.agent.id, lane.stats)
     return map
   }, [props.lanes])
-  const hueOf = useCallback((id: string): string => {
-    /* v8 ignore next 1 */
-    return (agentAt.get(id) ?? props.agentOf(id)).hue
-  }, [agentAt, props.agentOf])
+  const hueOf = useCallback(
+    (id: string): string =>
+      /* v8 ignore next 1 */
+      (agentAt.get(id) ?? props.agentOf(id)).hue,
+    [agentAt, props.agentOf],
+  )
   const taskHueAt = useMemo(() => {
     const map = new Map<string, string>()
     for (const [ownerId, tasks] of tasksByAgent) {
@@ -197,14 +211,23 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
   }, [props.scopedRows])
   const searching = props.query.trim() !== ''
   const agentSelected = props.selectedAgent !== null
-  const hidden = searching || agentSelected || taskFiltered ? 0 : props.lanes.length - visibleIds.length
+  const hidden = searching || agentSelected || taskFiltered ? 0 : laneCandidates.length - visibleIds.length
   const recordTotal = props.totalRecords ?? (props.scopedRows.length + props.scopedDelegations.length)
   const shownRecords = laneItems.length
+  const hasWaterfall = visibleIds.length > 0 || hidden > 0
   useEffect(() => {
+    if (!hasWaterfall) return
     const el = scrollerRef.current
-    if (el === null) return undefined
-    return containHorizontalOverscroll(el)
-  }, [])
+    const labels = labelsRef.current
+    /* v8 ignore next 1 */
+    if (el === null || labels === null) return
+    const stopOverscroll = containHorizontalOverscroll(el)
+    const stopLabels = wheelScrollVertically(el, labels)
+    return () => {
+      stopOverscroll()
+      stopLabels()
+    }
+  }, [hasWaterfall])
   const followLabels = (ev: UIEvent<HTMLDivElement>): void => {
     const rows = labelRowsRef.current
     /* v8 ignore next */
@@ -258,16 +281,16 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
     else props.onSelectDelegation(item.delegation)
   }
   const clearTaskFilter = (): void => {
-    setTaskFilterId(null)
+    props.onTaskFilter(null)
     const el = scrollerRef.current as HTMLDivElement
     el.focus()
   }
   const toggleTask = (id: string): void => {
     if (taskFilterId === id) {
-      setTaskFilterId(null)
+      props.onTaskFilter(null)
       return
     }
-    setTaskFilterId(id)
+    props.onTaskFilter(id)
     props.onRevealTask(id)
   }
   const hoverRecord = (item: PulseTimelineItem): void => {
@@ -317,7 +340,7 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
             onChange={props.onQuery}
           />
           <span className="lc-pulse-title-actions">
-            {!searching && !agentSelected && !taskFiltered && props.lanes.length > 8 && (showQuiet || hidden > 0) ? (
+            {!searching && !agentSelected && !taskFiltered && laneCandidates.length > 8 && (showQuiet || hidden > 0) ? (
               <button type="button" className="lc-pulse-quiet" aria-pressed={showQuiet} onClick={() => { setShowQuiet(value => !value) }}>
                 {showQuiet ? t('fleet.pulse.hideQuiet') : t('fleet.pulse.showQuiet', { n: hidden })}
               </button>
@@ -325,13 +348,13 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
             <span className="lc-gran lc-pulse-sequence-actions" role="group">
               <button
                 type="button"
-                className={'lc-gran-btn' + (anchor === 'first' ? ' lc-gran-on' : '')}
+                className={`lc-gran-btn${anchor === 'first' ? ' lc-gran-on' : ''}`}
                 aria-pressed={anchor === 'first'}
                 onClick={() => { jumpTo('first') }}
               >{t('fleet.pulse.first')}</button>
               <button
                 type="button"
-                className={'lc-gran-btn' + (anchor === 'latest' ? ' lc-gran-on' : '')}
+                className={`lc-gran-btn${anchor === 'latest' ? ' lc-gran-on' : ''}`}
                 aria-pressed={anchor === 'latest'}
                 onClick={() => { jumpTo('latest') }}
               >{t('fleet.pulse.latestRecord')}</button>
@@ -339,9 +362,9 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
           </span>
         </span>
       </div>
-      {visibleIds.length > 0 || hidden > 0 ? (
+      {hasWaterfall ? (
         <div className="lc-pulse-waterfall">
-          <div className="lc-pulse-lane-labels">
+          <div className="lc-pulse-lane-labels" ref={labelsRef}>
             <div className="lc-pulse-lane-labels-rows" ref={labelRowsRef}>
               {hasTaskLane ? (
                 <div className="lc-pulse-task-lane-label" title={t('fleet.pulse.taskLaneTip')}>
@@ -354,7 +377,7 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
                 /* v8 ignore next 1 */
                 const agent = agentAt.get(lane.id) ?? props.agentOf(lane.id)
                 const count = trafficAt.get(lane.id) ?? 0
-                const navigable = !agent.self && agent.role !== 'other'
+                const navigable = agent.role !== 'other'
                 const stats = statsAt.get(lane.id)
                 const model = stats?.modelLabel
                 const usage = [
@@ -362,11 +385,11 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
                   stats !== undefined && stats.cost !== null ? formatCost(stats.cost, props.currency) : null,
                 ].filter((part): part is string => part !== null).join(' · ')
                 const tasks = tasksByAgent.get(lane.id)?.length ?? 0
-                const counts = t('fleet.pulse.laneTasks', { n: tasks }) + ' · ' + t('fleet.pulse.traffic', { n: count })
+                const counts = `${t('fleet.pulse.laneTasks', { n: tasks })} · ${t('fleet.pulse.traffic', { n: count })}`
                 return (
                   <div
                     key={lane.id}
-                    className={'lc-pulse-lane-label' + (props.selectedAgent === lane.id ? ' lc-pulse-lane-selected' : '') + (laneHovered(lane.id) ? ' lc-pulse-lane-hover' : '') + (matchedIds.has(lane.id) ? ' lc-pulse-lane-match' : '')}
+                    className={`lc-pulse-lane-label${props.selectedAgent === lane.id ? ' lc-pulse-lane-selected' : ''}${laneHovered(lane.id) ? ' lc-pulse-lane-hover' : ''}${matchedIds.has(lane.id) ? ' lc-pulse-lane-match' : ''}`}
                     style={{ height: lane.height, '--lc-lane-hue': agent.hue } as CSSProperties}
                     data-lane-label={lane.id}
                     onMouseEnter={() => { setHoveredLane(lane.id) }}
@@ -437,7 +460,7 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
                         <button
                           key={`task-${point.key}`}
                           type="button"
-                          className={'lc-pulse-task-chip' + (props.hoveredTaskId === task.id ? ' lc-pulse-task-chip-hover' : '') + (hoveredKey === point.item.key ? ' lc-pulse-task-chip-current' : '') + (taskFilterId === task.id ? ' lc-pulse-task-chip-selected' : '')}
+                          className={`lc-pulse-task-chip${props.hoveredTaskId === task.id ? ' lc-pulse-task-chip-hover' : ''}${hoveredKey === point.item.key ? ' lc-pulse-task-chip-current' : ''}${taskFilterId === task.id ? ' lc-pulse-task-chip-selected' : ''}`}
                           style={{ left: point.x, '--lc-task-hue': taskHueAt.get(task.id) } as CSSProperties}
                           title={tip}
                           aria-label={tip}
@@ -493,7 +516,7 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
                       return (
                         <g
                           key={point.key}
-                          className={`lc-pulse-arrow lc-pulse-record-${item.kind}` + (hoveredKey === item.key ? ' lc-pulse-arrow-hover' : '')}
+                          className={`lc-pulse-arrow lc-pulse-record-${item.kind}`}
                           data-edge-key={item.key}
                           role="button"
                           tabIndex={0}
@@ -519,7 +542,7 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
                     return (
                       <i
                         key={`source-${point.key}`}
-                        className={`lc-pulse-source lc-pulse-record-${item.kind}` + (hoveredKey === item.key ? ' lc-pulse-source-hover' : '')}
+                        className={`lc-pulse-source lc-pulse-record-${item.kind}`}
                         style={{ left: point.x, top: source.center, background: props.agentOf(item.from).hue }}
                         aria-hidden="true"
                       />
@@ -528,9 +551,10 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
                   {shownLanes.map(lane => (
                     <div
                       key={lane.id}
-                      className={'lc-pulse-lane-track' + (laneHovered(lane.id) ? ' lc-pulse-lane-hover' : '') + (matchedIds.has(lane.id) ? ' lc-pulse-lane-track-match' : '')}
+                      className={`lc-pulse-lane-track${laneHovered(lane.id) ? ' lc-pulse-lane-hover' : ''}${matchedIds.has(lane.id) ? ' lc-pulse-lane-track-match' : ''}`}
                       style={{ height: lane.height, '--lc-lane-hue': hueOf(lane.id) } as CSSProperties}
                       data-lane={lane.id}
+                      onClick={(ev) => { if (ev.target === ev.currentTarget) props.onSelectAgent(lane.id) }}
                       onMouseEnter={() => { setHoveredLane(lane.id) }}
                       onMouseLeave={() => { setHoveredLane(current => current === lane.id ? null : current) }}
                     >
@@ -550,7 +574,7 @@ export const PulseTimeline = memo(function PulseTimeline(props: PulseTimelinePro
                           <button
                             key={point.key}
                             type="button"
-                            className={`lc-pulse-event lc-pulse-kind-${kind} lc-pulse-tone-${tone}` + (point.x > layout.width * 0.65 ? ' lc-pulse-event-late' : '') + (selected ? ' lc-pulse-event-selected' : '') + (hoveredKey === item.key ? ' lc-pulse-event-hover' : '')}
+                            className={`lc-pulse-event lc-pulse-kind-${kind} lc-pulse-tone-${tone}${point.x > layout.width * 0.65 ? ' lc-pulse-event-late' : ''}${selected ? ' lc-pulse-event-selected' : ''}`}
                             style={{ ...channelStyle(from.hue, to.hue), left: point.x, top: point.y - lane.top }}
                             data-event-key={item.key}
                             data-record={item.kind}

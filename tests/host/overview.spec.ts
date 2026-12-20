@@ -1,27 +1,21 @@
 import assert from 'node:assert/strict'
-import { Context } from '@deepseek-ai/cordis'
 import { describe, test, vi } from 'vitest'
-import { watchOverviewRoute, OVERVIEW_ROUTE } from '../../src/host/overview'
+import { watchOverviewRoute } from '../../src/host/overview'
 import { buildRows as buildRowsOf } from '../../src/host/overviewCorpus'
-import { type ContextTimeline, type SessionCostUsage } from '../../src/shared/types'
-import { boot, call, summaryOf, pageOf, revisionOf, recordOf, unwrap, usageOf, timelineOf, timingOf, dayOf, costOfUsage, fakeCost, fakeBackfill, fakeState, tokenPartsOf, sortedParts, WIDE_RANGE, type RouteBox } from './helpers/overview'
+import { DAY_KEY_RE } from '../../src/shared/days'
+import { boot, call, summaryOf, pageOf, revisionOf, recordOf, unwrap, usageOf, timelineOf, timingOf, timingDayOf, dayOf, costOfUsage, fakeCost, fakeBackfill, fakeState, WIDE_RANGE } from './helpers/overview'
+import { assertNoRoute, connectionProbe } from './helpers/ctx'
 import { makeScanWindow, type ScanResult } from '../../src/host/overviewScan'
 
 describe('overview', () => {
 
 describe('dsh-context overview route', () => {
 
-  test('without the connection face the route never registers', async () => {
-    const ctx = new Context()
-    const routes = new Map<string, RouteBox>()
-    ctx.provide('connection', {} as never)
-    ctx.provide('sessionQuery', { listSessions: async () => [] })
-    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => undefined })
-    ctx.provide('sessions', { get: () => undefined })
-    ctx.provide('sessionProjections', { snapshot: () => undefined })
-    watchOverviewRoute(ctx, fakeCost(true), fakeBackfill(fakeState()))
-    await new Promise(resolve => setTimeout(resolve, 2))
-    assert.equal(routes.has(OVERVIEW_ROUTE), false)
+  test('without the connection face the route never registers', () => {
+    const probe = connectionProbe()
+    watchOverviewRoute(probe.ctx, fakeCost(true), fakeBackfill(fakeState()))
+    assertNoRoute(probe)
+    probe.dispose()
   })
 
   test('summary aggregates the full corpus and equals the pure aggregation of the same session values', async () => {
@@ -31,13 +25,21 @@ describe('dsh-context overview route', () => {
     const secondCost = usageOf(10, 2, 0, 3)
     const values = {
       a: {
-        contextTimeline: timelineOf({ total: 100, turns: 2, cost: firstUsage, timing: timingOf(1_000, 3, 400), lastUser: 'first' }),
+        contextTimeline: timelineOf({
+          total: 100, turns: 2, cost: firstUsage, timing: timingOf(1_000, 3, 400), lastUser: 'first',
+          timingDays: { '2026-11-01': { ...timingDayOf(1_000, 3, 400), calls: 2, toolCalls: 2 } },
+          tokenDays: { '2026-11-01': { system: 30, tools: 20, user: 10, toolCalls: 40, thinking: 15, answers: 5 } },
+        }),
         contextActivity: { days: { '2026-11-01': dayOf(120, 2, { cost: firstCost, turns: 2, toolCalls: 2, skills: ['s1'] }) } },
         title: 'Alpha',
         sessionListMetadata: { blank: false, lastPromptAt: 1_000 },
       },
       b: {
-        contextTimeline: timelineOf({ total: 200, turns: 3, cost: secondUsage, timing: timingOf(500, 1, 100) }),
+        contextTimeline: timelineOf({
+          total: 200, turns: 3, cost: secondUsage, timing: timingOf(500, 1, 100),
+          timingDays: { '2026-11-02': { ...timingDayOf(500, 1, 100), calls: 1, toolCalls: 1 } },
+          tokenDays: { '2026-11-02': { system: 20, tools: 10, user: 5, toolCalls: 25, thinking: 15, answers: 5 } },
+        }),
         contextActivity: { days: { '2026-11-02': dayOf(80, 1, { cost: secondCost, turns: 3, toolCalls: 1, toolsMs: 200, wallMs: 500 }) } },
         title: 'Beta',
         sessionListMetadata: { blank: false, lastPromptAt: 2_000 },
@@ -51,17 +53,6 @@ describe('dsh-context overview route', () => {
     const reply = await call(harness, { part: 'summary' })
     const summary = summaryOf(reply)
     const merged = { deepseek: { 'deepseek-v4-flash': { off: { uncached: 70, cacheRead: 22, cacheWrite: 5, output: 13 } } } }
-    const expectedParts: { key: string; value: number }[] = []
-    for (const valuesOfSession of [values.a, values.b]) {
-      const timeline = valuesOfSession.contextTimeline as unknown as ContextTimeline
-      const cost = Object.values(valuesOfSession.contextActivity.days)[0].cost as SessionCostUsage
-      const parts = tokenPartsOf(timeline, cost)
-      for (const part of parts) {
-        const prev = expectedParts.find(entry => entry.key === part.key)
-        if (prev === undefined) expectedParts.push({ ...part })
-        else prev.value += part.value
-      }
-    }
     assert.equal(summary.sessions, 2)
     assert.equal(summary.sessionsTotal, 2)
     assert.equal(summary.sessionsArchived, 0)
@@ -72,18 +63,47 @@ describe('dsh-context overview route', () => {
     assert.equal(summary.costSessions, 2)
     assert.equal(summary.usageSessions, 2)
     assert.equal(summary.cacheHit, '22.68')
-    assert.deepEqual(summary.tokenParts?.map(part => part.key), sortedParts(expectedParts).map(part => part.key))
-    for (const part of summary.tokenParts ?? []) {
-      const expected = expectedParts.find(entry => entry.key === part.key)
-      assert.ok(expected !== undefined)
-      assert.equal(part.value, expected.value)
-    }
+    assert.deepEqual(summary.tokenParts, [
+      { key: 'system', value: 50 },
+      { key: 'tools', value: 30 },
+      { key: 'user', value: 15 },
+      { key: 'toolCalls', value: 65 },
+      { key: 'thinking', value: 30 },
+      { key: 'answers', value: 10 },
+    ])
     assert.equal(summary.timing?.wallMs, 1_500)
-    assert.equal(summary.timing?.toolCalls, 4)
-    assert.equal(summary.timing?.tools.bash.calls, 4)
-    assert.deepEqual(summary.windowTiming, { calls: 3, toolCalls: 3, toolsMs: 200, wallMs: 500 })
+    assert.equal(summary.timing?.toolCalls, 3)
+    assert.deepEqual(summary.timing?.tools, {})
+    assert.deepEqual(summary.windowTiming, { calls: 3, toolCalls: 3, toolsMs: 1_000, activeMs: 1_500 })
     assert.equal(summary.coverage.complete, true)
     assert.equal(summary.coverage.total, 2)
+  })
+
+  test('summary carves daily idle from active time while keeping busy tool time', async () => {
+    const harness = await boot({
+      records: [recordOf('a')],
+      values: {
+        a: {
+          contextTimeline: timelineOf({
+            timingDays: {
+              '2026-11-01': { ...timingDayOf(100, 1, 20), idleMs: 30 },
+              '2026-11-02': { ...timingDayOf(50, 1, 10), idleMs: 0 },
+            },
+          }),
+          contextActivity: {
+            days: {
+              '2026-11-01': dayOf(1, 1),
+              '2026-11-02': dayOf(1, 1),
+            },
+          },
+        },
+      },
+    })
+    const summary = summaryOf(await call(harness, { part: 'summary' }))
+    assert.equal(summary.timing?.wallMs, 150)
+    assert.equal(summary.timing?.idleMs, 30)
+    assert.deepEqual(summary.windowTiming, { calls: 4, toolCalls: 2, toolsMs: 120, activeMs: 120 })
+    void harness.dispose()
   })
 
   test('summary keeps family members together: tokens, turns, timing, and cost merge subagent children into the root row', async () => {
@@ -97,19 +117,22 @@ describe('dsh-context overview route', () => {
       ],
       values: {
         root: {
-          contextTimeline: timelineOf({ total: 10, turns: 1, cost: rootUsage, timing: timingOf(100, 1, 10) }),
+          contextTimeline: timelineOf({
+            total: 10, turns: 1, cost: rootUsage, timing: timingOf(100, 1, 10),
+            timingDays: { '2026-11-01': { ...timingDayOf(100, 1, 10), calls: 1 } },
+          }),
           contextActivity: { days: { '2026-11-01': dayOf(11, 1, { turns: 1, cost: rootUsage }) } },
           sessionListMetadata: { blank: false, lastPromptAt: 10 },
         },
         child: {
-          contextTimeline: timelineOf({ total: 20, turns: 2, cost: childUsage, timing: timingOf(200, 2, 20) }),
+          contextTimeline: timelineOf({
+            total: 20, turns: 2, cost: childUsage, timing: timingOf(200, 2, 20),
+            timingDays: { '2026-11-01': { ...timingDayOf(200, 2, 20), calls: 2 } },
+          }),
           contextActivity: { days: { '2026-11-01': dayOf(22, 2, { turns: 2, cost: childUsage }) } },
           sessionListMetadata: { blank: false, lastPromptAt: 20 },
         },
-        other: {
-          contextTimeline: timelineOf({ total: 5, turns: 0 }),
-          sessionListMetadata: { blank: false, lastPromptAt: 30 },
-        },
+        other: { contextTimeline: timelineOf({ total: 5, turns: 0 }), sessionListMetadata: { blank: false, lastPromptAt: 30 } },
       },
     })
     const summary = summaryOf(await call(harness, { part: 'summary' }))
@@ -118,21 +141,30 @@ describe('dsh-context overview route', () => {
     assert.equal(summary.turns, 1 + 2 + 0)
     assert.equal(summary.timing?.wallMs, 300)
     assert.equal(summary.timing?.toolCalls, 3)
-    assert.deepEqual(summary.windowTiming, { calls: 3, toolCalls: 0, toolsMs: 0, wallMs: 0 })
+    assert.deepEqual(summary.windowTiming, { calls: 3, toolCalls: 3, toolsMs: 270, activeMs: 300 })
     assert.equal(summary.costUsd, costOfUsage({ deepseek: { 'deepseek-v4-flash': { off: { uncached: 30, cacheRead: 0, cacheWrite: 0, output: 3 } } } }))
     const page = pageOf(await call(harness, { part: 'page' }))
-    const rootRow = page.items.find(row => row.id === 'root')
-    assert.ok(rootRow !== undefined)
+    const rootRow = page.items.find(row => row.id === 'root')!
     assert.equal(rootRow.tokens, 33)
     assert.equal(rootRow.turns, 1, 'the page card keeps the root session turns')
   })
 
-  test('summary bills the activity ledger for every scope, so windows add up', async () => {
+  test('summary bills the daily activity and timeline ledgers for every scope, so windows add up', async () => {
     const harness = await boot({
       records: [recordOf('a')],
       values: {
         a: {
-          contextTimeline: timelineOf({ total: 50, turns: 9, cost: usageOf(999, 0, 0, 999) }),
+          contextTimeline: timelineOf({
+            total: 50, turns: 9, cost: usageOf(999, 0, 0, 999),
+            timingDays: {
+              '2026-10-01': { ...timingDayOf(10, 1, 10), calls: 1 },
+              '2026-11-01': { ...timingDayOf(40, 2, 30), calls: 2 },
+            },
+            tokenDays: {
+              '2026-10-01': { system: 4, user: 6 },
+              '2026-11-01': { system: 8, tools: 2, user: 10 },
+            },
+          }),
           contextActivity: {
             days: {
               '2026-10-01': dayOf(10, 1, { turns: 1, cost: usageOf(10, 0, 0, 1), toolCalls: 1 }),
@@ -146,16 +178,29 @@ describe('dsh-context overview route', () => {
     const wide = summaryOf(await call(harness, { part: 'summary' }))
     assert.equal(wide.tokens, 30, 'the wide scope sums every retained day')
     assert.equal(wide.turns, 3)
-    assert.deepEqual(wide.windowTiming, { calls: 3, toolCalls: 3, toolsMs: 30, wallMs: 40 })
+    assert.deepEqual(wide.windowTiming, { calls: 3, toolCalls: 3, toolsMs: 10, activeMs: 50 })
+    assert.deepEqual(wide.tokenParts, [
+      { key: 'system', value: 12 }, { key: 'tools', value: 2 }, { key: 'user', value: 16 },
+    ])
+    assert.equal(wide.series.length, 8)
+    assert.equal(wide.series.reduce((sum, bucket) => sum + bucket.tokens, 0), 30)
     const ranged = summaryOf(await call(harness, { part: 'summary', scope: { range: { start: Date.UTC(2026, 9, 20), end: Date.UTC(2026, 10, 5) } } }))
     assert.equal(ranged.tokens, 20, 'a bounded scope bills only its window days')
     assert.equal(ranged.turns, 2)
-    assert.equal(ranged.windowTiming.toolCalls, 2)
+    assert.deepEqual(ranged.windowTiming, { calls: 2, toolCalls: 2, toolsMs: 10, activeMs: 40 })
+    assert.deepEqual(ranged.tokenParts, [
+      { key: 'system', value: 8 }, { key: 'tools', value: 2 }, { key: 'user', value: 10 },
+    ])
+    assert.equal(ranged.series.length, 17)
+    assert.equal(ranged.series.reduce((sum, bucket) => sum + bucket.tokens, 0), 20)
     const day = summaryOf(await call(harness, { part: 'summary', scope: { day: '2026-11-01' } }))
     assert.equal(day.tokens, 20)
     assert.equal(day.turns, 2)
-    assert.ok(wide.tokens >= ranged.tokens)
-    assert.ok(ranged.tokens >= day.tokens)
+    assert.deepEqual(day.windowTiming, { calls: 2, toolCalls: 2, toolsMs: 10, activeMs: 40 })
+    assert.deepEqual(day.tokenParts, [
+      { key: 'system', value: 8 }, { key: 'tools', value: 2 }, { key: 'user', value: 10 },
+    ])
+    assert.deepEqual(day.series.map(bucket => [bucket.from, bucket.to, bucket.tokens]), [['2026-11-01', '2026-11-01', 20]])
   })
 
   test('summary keeps a session whose timeline is missing on the activity ledger', async () => {
@@ -172,7 +217,7 @@ describe('dsh-context overview route', () => {
     assert.equal(wide.tokens, 20)
     assert.equal(wide.costSessions, 1)
     assert.equal(wide.usageSessions, 1)
-    assert.equal(wide.tokenParts, null)
+    assert.deepEqual(wide.tokenParts, [{ key: 'unattributed', value: 20 }])
     const ranged = summaryOf(await call(harness, { part: 'summary', scope: { range: 'today' } }))
     assert.equal(ranged.tokens, 0)
   })
@@ -190,9 +235,7 @@ describe('dsh-context overview route', () => {
           },
           title: 'Alpha',
         },
-        b: {
-          contextActivity: { days: { '2026-11-01': dayOf(5, 1, { cost: usageOf(5, 0, 0, 0) }), '2026-11-03': dayOf(0, 0) } },
-        },
+        b: { contextActivity: { days: { '2026-11-01': dayOf(5, 1, { cost: usageOf(5, 0, 0, 0) }), '2026-11-03': dayOf(0, 0) } } },
         c: { contextActivity: { days: {} } },
       },
     })
@@ -206,6 +249,7 @@ describe('dsh-context overview route', () => {
     assert.equal(reply.value.days[0].costUsd, costOfUsage({ deepseek: { 'deepseek-v4-flash': { off: { uncached: 15, cacheRead: 0, cacheWrite: 0, output: 1 } } } }))
     assert.equal(reply.value.days[1].tokens, 20)
     assert.equal(reply.value.pricingReady, true)
+    assert.match(reply.value.today ?? '', DAY_KEY_RE, 'the day corpus carries the host day axis')
   })
 
   test('revision is stable for the same corpus and unchanged polls reply tiny; a data change makes a new revision', async () => {
@@ -241,9 +285,7 @@ describe('dsh-context overview route', () => {
     })
     const first = await call(harness, { part: 'summary' })
     const revision = revisionOf(first)
-    assert.deepEqual(summaryOf(first).coverage, {
-      complete: false, remaining: 2, failed: 0, running: true, total: 3, covered: 1, unsupported: 0, unreadable: 0,
-    })
+    assert.deepEqual(summaryOf(first).coverage, { complete: false, remaining: 2, failed: 0, running: true, total: 3, covered: 1, unsupported: 0, unreadable: 0 })
     harness.state.coverage.covered = 2
     harness.state.coverage.remaining = 1
     const advanced = await call(harness, { part: 'summary', revision })
@@ -293,6 +335,23 @@ describe('dsh-context overview route', () => {
     assert.equal(buildRows.mock.calls.length, 1, 'the unchanged poll builds nothing')
   })
 
+  test('identity validation receives the persistence stat host and its listing', async () => {
+    const harness = await boot({
+      records: [recordOf('a')],
+      values: { a: { contextTimeline: timelineOf(), contextActivity: { days: {} }, title: 'Alpha' } },
+      persistence: {
+        stat: async () => ({ path: '/p/a.jsonl', sizeBytes: 1, mtimeMs: 2 }),
+        list: async () => [],
+      },
+    })
+    await call(harness, { part: 'summary' })
+    assert.equal(typeof harness.cache.loadHosts[0]?.stat, 'function')
+    assert.equal(typeof harness.cache.loadHosts[0]?.list, 'function')
+    await call(harness, { part: 'summary' })
+    assert.equal(typeof harness.cache.refreshHosts[0]?.stat, 'function')
+    assert.equal(typeof harness.cache.refreshHosts[0]?.list, 'function')
+  })
+
   test('a pricing flip reuses the built rows and reprices the response', async () => {
     const buildRows = vi.fn(buildRowsOf)
     const harness = await boot({
@@ -314,8 +373,7 @@ describe('dsh-context overview route', () => {
     const cold = await call(harness, { part: 'summary', revision })
     assert.notEqual(revisionOf(cold), revision, 'the pricing flip moves the response revision')
     const coldValue = unwrap(cold).value
-    assert.ok(coldValue !== undefined && 'summary' in coldValue)
-    assert.equal(coldValue.pricingReady, false, 'the cold price book marks the reply')
+    assert.equal((coldValue as { pricingReady?: boolean }).pricingReady, false, 'the cold price book marks the reply')
     assert.equal(summaryOf(cold).costUsd, null, 'the cold price book serves no money')
     assert.equal(buildRows.mock.calls.length, 1, 'the pricing-only poll reuses the built rows')
     harness.state.costReady = true
@@ -352,7 +410,10 @@ describe('dsh-context overview route', () => {
       liveSeq: { live: 1 },
       liveValues: {
         live: {
-          contextTimeline: timelineOf({ total: 42, turns: 3, cost: usageOf(10, 0, 0, 2) }),
+          contextTimeline: timelineOf({
+            total: 42, turns: 3, cost: usageOf(10, 0, 0, 2),
+            tokenDays: { '2026-11-01': { system: 7, tools: 5 } },
+          }),
           contextActivity: { days: { '2026-11-01': dayOf(12, 1, { turns: 3, cost: usageOf(10, 0, 0, 2) }) } },
           title: 'Live',
           sessionListMetadata: { blank: false, lastPromptAt: 5_000 },
@@ -362,6 +423,7 @@ describe('dsh-context overview route', () => {
     const first = await call(harness, { part: 'summary' })
     assert.equal(summaryOf(first).sessions, 1)
     assert.equal(summaryOf(first).tokens, 12)
+    assert.deepEqual(summaryOf(first).tokenParts, [{ key: 'system', value: 7 }, { key: 'tools', value: 5 }])
     assert.deepEqual(harness.calls.snapshot, ['live'], 'a live session reads the registry snapshot')
     assert.deepEqual(harness.calls.cached, [], 'a live session never reads the cold cache')
     const revision = revisionOf(first)
@@ -390,7 +452,7 @@ describe('dsh-context overview route', () => {
     assert.equal(revisionOf(reply), revision, 'the deterministic revision matches across route instances')
   })
 
-  test('workspace claims: archived coverage excludes archived sessions, groups follow the claims and titles', async () => {
+  test('summary ignores list coverage while page groups follow workspace claims', async () => {
     const workspace = {
       list: () => [
         { id: 'w1', title: 'Alpha', sessionIds: ['a'] },
@@ -408,11 +470,11 @@ describe('dsh-context overview route', () => {
       workspace,
     })
     const summary = summaryOf(await call(harness, { part: 'summary', scope: { coverage: 'active' } }))
-    assert.equal(summary.sessions, 2)
+    assert.equal(summary.sessions, 3)
     assert.equal(summary.sessionsTotal, 3)
-    assert.equal(summary.archivedScoped, 0)
+    assert.equal(summary.archivedScoped, 1)
     const kept = summaryOf(await call(harness, { part: 'summary', scope: { coverage: 'archived' } }))
-    assert.equal(kept.sessions, 1)
+    assert.equal(kept.sessions, 3)
     assert.equal(kept.archivedScoped, 1)
     const page = pageOf(await call(harness, { part: 'page', scope: { group: 'Alpha' } }))
     assert.deepEqual(page.items.map(row => row.id), ['a'])
@@ -437,7 +499,7 @@ describe('dsh-context overview route', () => {
     const value = days.reply.value
     assert.ok(value !== undefined && 'days' in value)
     assert.equal(value.days[0].tokens, 17)
-    harness.dispose()
+    void harness.dispose()
   })
 
   test('calendar day keys override the legacy absolute range and resolve on the host', async () => {
@@ -453,10 +515,7 @@ describe('dsh-context overview route', () => {
     })
     const summary = summaryOf(await call(harness, {
       part: 'summary',
-      scope: {
-        range: { start: 1, end: 2 },
-        calendar: { from: '2026-11-01', to: '2026-11-02' },
-      },
+      scope: { range: { start: 1, end: 2 }, calendar: { from: '2026-11-01', to: '2026-11-02' } },
     }))
     assert.equal(summary.tokens, 11)
     assert.equal(summary.window?.from, '2026-11-01')
@@ -472,7 +531,7 @@ describe('dsh-context overview route', () => {
       scope: { range: { start: 1, end: 2 }, calendar: { from: '2026-02-30', to: '2026-02-30' } },
     }))
     assert.equal(invalid.window?.start, 1)
-    harness.dispose()
+    void harness.dispose()
   })
 
   test('pricing not ready keeps money null and marks the reply', async () => {
@@ -485,7 +544,7 @@ describe('dsh-context overview route', () => {
     const summary = summaryOf(result)
     assert.equal(summary.costUsd, null)
     assert.equal(summary.costSessions, 0)
-    assert.equal(result.reply.value !== undefined && 'pricingReady' in result.reply.value && result.reply.value.pricingReady, false)
+    assert.equal((result.reply.value as { pricingReady?: boolean }).pricingReady, false)
   })
 
   test('hostile values degrade field-by-field and a throwing row read never drops the session', async () => {
@@ -567,7 +626,7 @@ describe('dsh-context overview route', () => {
     const flat = await call(flatHarness, { part: 'summary' })
     assert.equal(flat.reply.ok, true)
     assert.equal(summaryOf(flat.reply).sessions, 0)
-    assert.equal(flat.reply.ok && (flat.reply.value as { pricingReady?: boolean }).pricingReady, true)
+    assert.equal((flat.reply.value as { pricingReady?: boolean }).pricingReady, true)
     const failedHarness = await boot({ listSessions: () => Promise.reject(new Error('listing down')) })
     const failed = await call(failedHarness, { part: 'summary' })
     assert.equal(failed.reply.error?.code, 'gateway/internal')
@@ -577,19 +636,25 @@ describe('dsh-context overview route', () => {
   })
 
   test('a live session with no registry snapshot and a cold session with a throwing cached read both stay listed', async () => {
-    const harness = await boot({
-      records: [recordOf('cold'), recordOf('live', { live: true })],
-      liveSeq: { live: 1 },
-    })
+    const harness = await boot({ records: [recordOf('cold'), recordOf('live', { live: true })], liveSeq: { live: 1 } })
     harness.cacheMode.throwCached = true
     const summary = summaryOf(await call(harness, { part: 'summary' }))
     assert.equal(summary.sessions, 2)
     assert.equal(summary.sessionsTotal, 2)
   })
 
+  test('a cold session with neither cold face serves its fallback identity and no tokens', async () => {
+    const harness = await boot({ records: [recordOf('cold')], noColdFaces: true })
+    const summary = summaryOf(await call(harness, { part: 'summary' }))
+    assert.equal(summary.sessions, 1)
+    assert.equal(summary.sessionsTotal, 1)
+    assert.equal(summary.tokens, 0, 'no cold face folds nothing')
+    assert.deepEqual(harness.calls.cached, [], 'the absent cache face is never called')
+  })
+
   test('a short scan TTL shares one listSessions across parts and concurrent requests, and a backfill write invalidates it', async () => {
     let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = () => resolve() })
+    const gate = new Promise<void>((resolve) => { release = () => { resolve() } })
     let listed = 0
     const gateAt = 2
     const harness = await boot({
@@ -671,10 +736,7 @@ describe('dsh-context overview route', () => {
       const harness = await boot({
         records: [recordOf('a', { createdAt: new Date(2026, 10, 8, 20, 0, 0).getTime() })],
         values: {
-          a: {
-            contextTimeline: timelineOf({ total: 900, turns: 1 }),
-            contextActivity: { days: { '2026-11-08': dayOf(900, 1) } },
-          },
+          a: { contextTimeline: timelineOf({ total: 900, turns: 1 }), contextActivity: { days: { '2026-11-08': dayOf(900, 1) } } },
         },
       })
       const before = await call(harness, { part: 'summary', scope: { range: { start: Date.UTC(2026, 10, 1), end: Date.UTC(2026, 11, 1) } } })
@@ -682,6 +744,27 @@ describe('dsh-context overview route', () => {
       vi.setSystemTime(new Date(2026, 10, 9, 0, 0, 20))
       const after = await call(harness, { part: 'summary', scope: { range: { start: Date.UTC(2026, 10, 1), end: Date.UTC(2026, 11, 1) } }, revision })
       assert.ok(after.reply.value !== undefined && 'unchanged' in after.reply.value, 'an absolute window is day-independent')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a held days revision re-serves the host day axis at local midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 10, 8, 23, 59, 50))
+      const harness = await boot({
+        records: [recordOf('a', { createdAt: new Date(2026, 10, 8, 20, 0, 0).getTime() })],
+        values: { a: { contextActivity: { days: { '2026-11-08': dayOf(900, 1) } } } },
+      })
+      const before = await call(harness, { part: 'days' })
+      assert.ok(before.reply.value !== undefined && 'days' in before.reply.value)
+      assert.equal(before.reply.value.today, '2026-11-08')
+      const revision = revisionOf(before)
+      vi.setSystemTime(new Date(2026, 10, 9, 0, 0, 20))
+      const after = unwrap(await call(harness, { part: 'days', revision }))
+      assert.ok(after.value !== undefined && 'days' in after.value, 'the midnight poll re-serves the new day axis')
+      assert.equal(after.value.today, '2026-11-09')
     } finally {
       vi.useRealTimers()
     }
@@ -706,13 +789,40 @@ describe('dsh-context overview route', () => {
     })
     harness.state.foldedVersion = 1
     harness.state.foldedIds = ['a']
-    harness.state.workerFoldedIds = ['a']
+    harness.state.cachedFoldedIds = ['a']
     const second = await call(harness, { part: 'summary', scope: { range: WIDE_RANGE } })
     assert.equal(summaryOf(second).sessions, 1, 'the dirty session reloaded from the plugin cache')
     assert.equal(summaryOf(second).tokens, 44)
   })
 
-  test('a null worker journal never reloads from the plugin cache', async () => {
+  test('a cold batch arriving before background identity capture validates only the folded rows', async () => {
+    const harness = await boot({
+      persistence: { stat: async () => ({}) },
+      records: Array.from({ length: 130 }, (_, i) => recordOf(String(i))),
+      captureDelayMs: 200,
+      scanTtlMs: 5000,
+    })
+    const identity = { path: '/logs/0', sizeBytes: 10, mtimeMs: 5 }
+    harness.state.captureIdentities.set('0', identity)
+    const first = await call(harness, { part: 'summary' })
+    assert.equal(harness.cache.captureCalls.length, 0)
+    harness.state.foldedVersion = 1
+    harness.state.foldedIds = ['0', 'unknown']
+    harness.state.cachedFoldedIds = ['0', 'unknown']
+    harness.state.cachedSessions.set('0', {
+      id: '0', title: 'Cached', updatedAt: 5, blank: false,
+      timeline: { current: null, total: 10, turns: 1 },
+      activity: { days: { '2026-11-01': dayOf(44, 4) } },
+      signature: '',
+    })
+    const next = await call(harness, { part: 'summary', revision: revisionOf(first) })
+    assert.equal(summaryOf(next).tokens, 44)
+    assert.deepEqual(harness.cache.captureCalls.map(call => call.ids), [['0']])
+    assert.deepEqual(harness.state.savedRecords.find(record => record.session.id === '0')?.identity, identity)
+    await harness.dispose()
+  })
+
+  test('a null cache journal never reloads from the plugin cache', async () => {
     const harness = await boot({
       records: [recordOf('a')],
       values: { a: { contextActivity: { days: { '2026-11-01': dayOf(11, 1) } } } },
@@ -723,7 +833,7 @@ describe('dsh-context overview route', () => {
     assert.equal(summaryOf(first).sessions, 1)
     harness.state.foldedVersion = 1
     harness.state.foldedIds = ['a']
-    harness.state.workerFoldedIds = null
+    harness.state.cachedFoldedIds = null
     const second = await call(harness, { part: 'summary', scope: { range: WIDE_RANGE } })
     assert.equal(summaryOf(second).sessions, 1, 'the session refolds from the served projections instead')
   })
@@ -735,6 +845,9 @@ describe('dsh-context overview route', () => {
       const harness = await boot({ records: [], values: {} })
       const reply = await call(harness, { part: 'summary', scope: { range: 'today' } })
       assert.ok(reply.reply.value !== undefined && 'summary' in reply.reply.value)
+      const days = await call(harness, { part: 'days' })
+      assert.ok(days.reply.value !== undefined && 'days' in days.reply.value)
+      assert.equal(days.reply.value.today, null, 'an unwalkable host day is reported as absent')
     } finally {
       vi.useRealTimers()
     }
@@ -759,10 +872,9 @@ describe('scan window', () => {
       return result(String(loads))
     }
     assert.equal((await window.read(load, () => version)).coldIds.has('1'), true)
-    assert.equal((await window.read(load, () => version)).coldIds.has('1'), true)
     assert.equal(loads, 1)
     clock = 999
-    await window.read(load, () => version)
+    assert.equal((await window.read(load, () => version)).coldIds.has('1'), true)
     assert.equal(loads, 1)
     clock = 1_000
     await window.read(load, () => version)

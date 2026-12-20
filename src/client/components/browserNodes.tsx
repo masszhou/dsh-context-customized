@@ -4,8 +4,7 @@ import type { Assembled } from '../../shared/assemble'
 import type { ConversationNodeLike } from '../services'
 import type { AttachmentKit } from './attachments'
 import type { RichKit } from './richText'
-import { TextSection, BlocksBody, toolErrOf, ToolCallCard } from './browserToolCard'
-import type { DetailLabels } from './browserToolCard'
+import { TextSection, BlocksBody, toolErrOf, ToolCallCard, type DetailLabels } from './browserToolCard'
 
 export function NodeContent(props: {
   node: SurfaceNode
@@ -49,14 +48,38 @@ export function NodeContent(props: {
     )
   }
   if (conv.kind === 'compaction') {
-    return typeof conv.summary === 'string' && conv.summary !== ''
-      ? <TextSection label={labels.summary} text={conv.summary} rich={rich} lines={labels.lines} />
-      : <></>
+    const summary = compactionSummaryOf(conv)
+    return summary === null
+      ? <div className="lc-br-note">{props.hint}</div>
+      : <TextSection label={labels.summary} text={summary} rich={rich} lines={labels.lines} />
   }
-  if (Array.isArray(conv.content)) {
+  if (Array.isArray(conv.content) && conv.content.length > 0) {
     return <BlocksBody blocks={conv.content} textLabel={labels.content} rich={rich} att={att} labels={labels} />
   }
   return <div className="lc-br-note">{props.hint}</div>
+}
+
+function compactionSummaryOf(conv: ConversationNodeLike): string | null {
+  return typeof conv.summary === 'string' && conv.summary !== '' ? conv.summary : null
+}
+
+export function conversationLacksDetail(conv: ConversationNodeLike): boolean {
+  if (conv.kind === 'assistant' || conv.kind === 'tool-result') return false
+  if (conv.kind === 'compaction') return compactionSummaryOf(conv) === null
+  return !Array.isArray(conv.content) || conv.content.length === 0
+}
+
+export function conversationMergeOf(
+  base: ReadonlyMap<number, ConversationNodeLike>,
+  fetched: ReadonlyMap<number, ConversationNodeLike>,
+): ReadonlyMap<number, ConversationNodeLike> {
+  if (fetched.size === 0) return base
+  const merged = new Map(base)
+  for (const [seq, node] of fetched) {
+    const current = merged.get(seq)
+    if (current === undefined || (conversationLacksDetail(current) && !conversationLacksDetail(node))) merged.set(seq, node)
+  }
+  return merged
 }
 
 export function byCatOf(asm: Assembled): Partial<Record<Category, SurfaceNode[]>> {
@@ -83,27 +106,7 @@ export function msgKindsOf(n: SurfaceNode, conv: ConversationNodeLike | undefine
       else if (k === 'tool-call') tool = true
     }
   }
-  return {
-    think,
-    tool: tool || (Array.isArray(n.calls) && n.calls.length > 0),
-    answer: typeof n.text === 'string' && n.text !== '',
-  }
-}
-
-export function reasoningTextOf(conv: ConversationNodeLike | undefined): string {
-  if (conv === undefined) return ''
-  let out = ''
-  for (const blocks of [conv.blocks, conv.content]) {
-    if (!Array.isArray(blocks)) continue
-    for (const b of blocks) {
-      const blk = b !== null && typeof b === 'object' ? b as { type?: unknown; kind?: unknown; text?: unknown } : null
-      const k = blk !== null
-        ? typeof blk.kind === 'string' ? blk.kind : typeof blk.type === 'string' ? blk.type : ''
-        : ''
-      if (k === 'reasoning' && typeof blk?.text === 'string') out += blk.text + '\n'
-    }
-  }
-  return out
+  return { think, tool: tool || (Array.isArray(n.calls) && n.calls.length > 0), answer: typeof n.text === 'string' && n.text !== '' }
 }
 
 export const ROW_KINDS = ['think', 'tool', 'answer'] as const

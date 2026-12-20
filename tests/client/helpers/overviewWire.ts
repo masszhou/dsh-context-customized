@@ -28,7 +28,11 @@ export function summaryRaw(over: Record<string, unknown> = {}): Record<string, u
     cacheHit: '33.33',
     tokenParts: [{ key: 'system', value: 100 }, { key: 'tools', value: 20 }],
     timing: { wallMs: 1000, ttftMs: 0, genMs: 0, calls: 2, toolsMs: 0, toolCalls: 0, tools: {} },
-    windowTiming: { calls: 2, toolCalls: 0, toolsMs: 0, wallMs: 1000 },
+    windowTiming: { calls: 2, toolCalls: 0, toolsMs: 0, activeMs: 1000 },
+    series: [
+      { from: '2026-09-15', to: '2026-09-15', tokens: 1000, costUsd: 0.3 },
+      { from: '2026-09-16', to: '2026-09-16', tokens: 800, costUsd: 0.2 },
+    ],
     coverage: coverageOf(),
     ...over,
   }
@@ -39,7 +43,13 @@ export function summaryValue(over: Record<string, unknown> = {}): Record<string,
 }
 
 export function daysValue(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return { revision: 'r1', pricingReady: true, days: [{ key: '2026-09-16', tokens: 10, sessions: 1, costUsd: 0.1 }], ...over }
+  return {
+    revision: 'r1',
+    pricingReady: true,
+    today: '2026-09-16',
+    days: [{ key: '2026-09-16', tokens: 10, sessions: 1, costUsd: 0.1 }],
+    ...over,
+  }
 }
 
 export function pageValue(over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -78,19 +88,9 @@ export function pageValue(over: Record<string, unknown> = {}): Record<string, un
 }
 
 export function tallyValue(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    revision: 'r1',
-    pricingReady: true,
-    tally: { field: 'tools', stats: [{ name: 'read', n: 2, sessions: 1, last: 5 }] },
-    ...over,
-  }
+  return { revision: 'r1', pricingReady: true, tally: { field: 'tools', stats: [{ name: 'read', n: 2, sessions: 1, last: 5 }] }, ...over }
 }
 
 export function projectsValue(over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    revision: 'r1',
-    pricingReady: true,
-    projects: [{ key: 'w', tokens: 100, sessions: 2 }],
-    ...over,
-  }
+  return { revision: 'r1', pricingReady: true, projects: [{ key: 'w', tokens: 100, sessions: 2 }], ...over }
 }

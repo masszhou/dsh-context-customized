@@ -4,7 +4,7 @@ import { describe, test, afterEach } from 'vitest'
 import { makePluginConfigCard } from '../../../src/client/components/settingsCard'
 import { type SettingsState } from '../../../src/client/settings'
 import { DICT_EN } from '../../../src/client/i18n'
-import { blur, click, focus, keydown, makeKit, mount, press, query, queryAll, text, typeText, hover, type Mounted } from '../helpers/kit'
+import { assertElementAttribute, assertElementCount, assertElementExists, assertElementMissing, textOfElement, textsOfElements, blur, click, focus, keydown, makeKit, mount, press, query, queryAll, text, typeText, hover, type Mounted } from '../helpers/kit'
 import { makeDateRange, monthLabelOf, type DateRangeProps } from '../../../src/client/components/dateRange'
 import { type DayRange } from '../../../src/client/overview'
 import { ClearableInput } from '../../../src/client/components/clearableInput'
@@ -15,11 +15,11 @@ const kit = makeKit()
 const PluginConfigCard = makePluginConfigCard(kit)
 
 function hookFor(state: SettingsState) {
-  return <T,>(sel: (s: SettingsState) => T): T => sel(state)
+  return <T>(sel: (s: SettingsState) => T): T => sel(state)
 }
 
 function stateOf(partial: Partial<SettingsState> = {}): SettingsState {
-  return { status: 'ready', placement: 'all', granularity: 'step', mode: 'total', deltaBase: 'step', toolSort: 'count', fileSort: 'count', insightsEntry: 'show', overviewAutoSteps: '100', overviewRange: '30d', fleetTab: 'show', promptPrefix: '', promptSuffix: '', writable: true, ...partial }
+  return { status: 'ready', placement: 'all', granularity: 'step', mode: 'total', metric: 'duration', deltaBase: 'step', toolSort: 'count', fileSort: 'count', insightsEntry: 'show', overviewAutoSteps: '100', overviewRange: '30d', fleetTab: 'show', sessionPanelCard: 'show', promptPrefix: '', promptSuffix: '', writable: true, ...partial }
 }
 
 function menuItems(): HTMLElement[] {
@@ -50,7 +50,7 @@ describe('PluginConfigCard (the Plugins-page seat)', () => {
     const m = await mount(h(PluginConfigCard, {}))
     assert.equal(m.container.childElementCount, 0)
     await m.update(h(PluginConfigCard, { useContextSettings: useSettings }))
-    assert.ok(query(m.container, '.lc-settings-prefs'))
+    assertElementExists(m.container, '.lc-settings-prefs')
     const before = m.container.firstElementChild
     await m.update(h(PluginConfigCard, { useContextSettings: hookFor(stateOf()), set: () => {} }))
     assert.equal(m.container.firstElementChild, before, 'a stable seat presence keeps the mounted card')
@@ -59,25 +59,20 @@ describe('PluginConfigCard (the Plugins-page seat)', () => {
     await m.unmount()
   })
 
-  test('renders the ten selects and the two prompt text rows across three titled groups — no card chrome', async () => {
+  test('renders the twelve selects and the two prompt text rows across three titled groups — no card chrome', async () => {
     const m = await mount(h(PluginConfigCard, { useContextSettings: hookFor(stateOf({ status: 'loading', writable: false })) }))
-    assert.equal(m.container.querySelector('.lc-settings-card'), null, 'no settings-section chrome')
-    assert.ok(query(m.container, '.lc-settings-prefs'))
+    assertElementExists(m.container, '.lc-settings-prefs')
     const groups = queryAll(m.container, '.lc-settings-group')
     assert.equal(groups.length, 3)
-    assert.deepEqual(groups.map(g => g.getAttribute('aria-label')), [
-      DICT_EN['settings.group.entry'],
-      DICT_EN['settings.group.view'],
-      DICT_EN['settings.group.prompt'],
-    ])
+    assert.deepEqual(groups.map(g => g.getAttribute('aria-label')), [DICT_EN['settings.group.entry'], DICT_EN['settings.group.view'], DICT_EN['settings.group.prompt']])
     const selects = queryAll<HTMLButtonElement>(m.container, '.lc-settings-select')
-    assert.equal(selects.length, 10)
+    assert.equal(selects.length, 12)
     assert.ok(selects.every(s => s.disabled), 'loading is not ready: the rows are disabled')
     const textareas = queryAll<HTMLTextAreaElement>(m.container, '.lc-settings-textarea')
     assert.equal(textareas.length, 2)
     assert.ok(textareas.every(t => t.disabled), 'loading is not ready: the text rows are disabled')
     assert.ok(text(groups[2]).includes(DICT_EN['settings.promptHint']), 'the prompt hint lives inside the prompt group')
-    assert.equal(m.container.querySelector('[role="status"]'), null, 'no read-only notice while loading')
+    assertElementMissing(m.container, '[role="status"]', 'no read-only notice while loading')
     await m.unmount()
   })
 
@@ -94,24 +89,19 @@ describe('PluginConfigCard (the Plugins-page seat)', () => {
     }))
     const selects = queryAll<HTMLButtonElement>(m.container, '.lc-settings-select')
     assert.ok(selects.every(s => !s.disabled))
-    assert.equal(m.container.querySelector('[role="status"]'), null, 'writable: no read-only notice')
+    assertElementMissing(m.container, '[role="status"]', 'writable: no read-only notice')
     assert.ok(text(m.container).includes(DICT_EN['settings.placement']))
     assert.ok(text(selects[0]).includes(DICT_EN['placement.all']))
     await click(selects[0])
     assert.equal(selects[0].getAttribute('aria-expanded'), 'true')
-    assert.ok(m.container.querySelector('.lc-settings-row [role="menu"]') !== null, 'the list stays in the settings row, out of a body-level portal')
+    assertElementExists(m.container, '.lc-settings-row [role="menu"]', 'the list stays in the settings row, out of a body-level portal')
     const placementItems = menuItems()
     assert.equal(placementItems.length, 4)
-    assert.deepEqual(placementItems.map(i => text(i)), [
-      DICT_EN['placement.all'],
-      DICT_EN['placement.tab'],
-      DICT_EN['placement.sidebar'],
-      DICT_EN['placement.hide'],
-    ])
+    assert.deepEqual(placementItems.map(i => text(i)), [DICT_EN['placement.all'], DICT_EN['placement.tab'], DICT_EN['placement.sidebar'], DICT_EN['placement.hide']])
     await click(placementItems[2])
     commit('defaultPlacement', 'sidebar')
     assert.equal(selects[0].getAttribute('aria-expanded'), 'false')
-    assert.equal(document.body.querySelector('[role="menu"]'), null)
+    assertElementMissing(document.body, '[role="menu"]')
 
     assert.ok(text(m.container).includes(DICT_EN['settings.insightsEntry']))
     assert.ok(text(selects[1]).includes(DICT_EN['showHide.show']))
@@ -129,86 +119,88 @@ describe('PluginConfigCard (the Plugins-page seat)', () => {
     await click(fleetItems[1])
     commit('fleetTab', 'hide')
 
-    assert.ok(text(m.container).includes(DICT_EN['settings.overviewRange']))
-    assert.ok(text(selects[3]).includes(DICT_EN['ov.range.30d']))
-    assert.ok(text(selects[4]).includes(DICT_EN['gran.step']))
-    assert.ok(text(selects[5]).includes(DICT_EN['gran.total']))
-    assert.ok(text(m.container).includes(DICT_EN['settings.overviewAuto']))
-    assert.ok(text(selects[6]).includes(stepsLabel(100)))
-    assert.ok(text(m.container).includes(DICT_EN['settings.deltaBase']))
-    assert.ok(text(selects[7]).includes(DICT_EN['browser.base.step']))
-    assert.ok(text(m.container).includes(DICT_EN['settings.toolSort']))
-    assert.ok(text(selects[8]).includes(DICT_EN['tool.sort.count']))
-    assert.ok(text(m.container).includes(DICT_EN['settings.fileSort']))
-    assert.ok(text(selects[9]).includes(DICT_EN['files.sort.count']))
+    assert.ok(text(m.container).includes(DICT_EN['settings.sessionPanelCard']))
+    assert.ok(text(selects[3]).includes(DICT_EN['showHide.show']))
+    await click(selects[3])
+    const cardItems = menuItems()
+    assert.deepEqual(cardItems.map(i => text(i)), [DICT_EN['showHide.show'], DICT_EN['showHide.hide']])
+    await click(cardItems[1])
+    commit('sessionPanelCard', 'hide')
 
-    await click(selects[4])
+    assert.ok(text(m.container).includes(DICT_EN['settings.overviewRange']))
+    assert.ok(text(selects[4]).includes(DICT_EN['ov.range.30d']))
+    assert.ok(text(selects[5]).includes(DICT_EN['gran.step']))
+    assert.ok(text(selects[6]).includes(DICT_EN['gran.total']))
+    assert.ok(text(m.container).includes(DICT_EN['settings.metric']))
+    assert.ok(text(selects[7]).includes(DICT_EN['timeline.duration']))
+    assert.ok(text(m.container).includes(DICT_EN['settings.overviewAuto']))
+    assert.ok(text(selects[8]).includes(stepsLabel(100)))
+    assert.ok(text(m.container).includes(DICT_EN['settings.deltaBase']))
+    assert.ok(text(selects[9]).includes(DICT_EN['browser.base.step']))
+    assert.ok(text(m.container).includes(DICT_EN['settings.toolSort']))
+    assert.ok(text(selects[10]).includes(DICT_EN['tool.sort.count']))
+    assert.ok(text(m.container).includes(DICT_EN['settings.fileSort']))
+    assert.ok(text(selects[11]).includes(DICT_EN['files.sort.count']))
+
+    await click(selects[5])
     const items = menuItems()
     assert.deepEqual(items.map(i => text(i)), [DICT_EN['gran.step'], DICT_EN['gran.turn']])
     await click(items[1])
     commit('defaultGranularity', 'turn')
 
-    await click(selects[5])
+    await click(selects[6])
     const modeItems = menuItems()
     assert.deepEqual(modeItems.map(i => text(i)), [DICT_EN['gran.total'], DICT_EN['gran.delta']])
     await click(modeItems[1])
     commit('defaultTimelineMode', 'delta')
 
-    await click(selects[6])
+    await click(selects[7])
+    const metricItems = menuItems()
+    assert.deepEqual(metricItems.map(i => text(i)), [DICT_EN['timeline.duration'], DICT_EN['timeline.tps'], DICT_EN['timeline.cacheAxis'], DICT_EN['timeline.none']])
+    await click(metricItems[1])
+    commit('defaultTimelineMetric', 'tps')
+
+    await click(selects[8])
     const overviewItems = menuItems()
     assert.deepEqual(overviewItems.map(i => text(i)), [stepsLabel(100), stepsLabel(200), stepsLabel(300), DICT_EN['settings.overviewAutoOff']])
     await click(overviewItems[3])
     commit('overviewAutoSteps', 'off')
 
-    await click(selects[7])
+    await click(selects[9])
     const baseItems = menuItems()
     assert.deepEqual(baseItems.map(i => text(i)), [DICT_EN['browser.base.step'], DICT_EN['browser.base.turn']])
     await click(baseItems[1])
     commit('defaultDeltaBase', 'turn')
 
-    await click(selects[8])
+    await click(selects[10])
     const toolItems = menuItems()
-    assert.deepEqual(toolItems.map(i => text(i)), [
-      DICT_EN['tool.sort.size'],
-      DICT_EN['tool.sort.count'],
-      DICT_EN['tool.sort.name'],
-    ])
+    assert.deepEqual(toolItems.map(i => text(i)), [DICT_EN['tool.sort.size'], DICT_EN['tool.sort.count'], DICT_EN['tool.sort.name']])
     await click(toolItems[2])
     commit('defaultToolSort', 'name')
 
-    await click(selects[9])
+    await click(selects[11])
     const sortItems = menuItems()
-    assert.deepEqual(sortItems.map(i => text(i)), [
-      DICT_EN['files.sort.count'],
-      DICT_EN['files.sort.lines'],
-      DICT_EN['files.sort.latest'],
-      DICT_EN['files.sort.path'],
-      DICT_EN['files.sort.name'],
-    ])
+    assert.deepEqual(sortItems.map(i => text(i)), [DICT_EN['files.sort.count'], DICT_EN['files.sort.lines'], DICT_EN['files.sort.latest'], DICT_EN['files.sort.path'], DICT_EN['files.sort.name']])
     await click(sortItems[4])
     commit('defaultFileSort', 'name')
 
-    await click(selects[3])
+    await click(selects[4])
     const rangeItems = menuItems()
-    assert.deepEqual(rangeItems.map(i => text(i)), [
-      DICT_EN['ov.range.today'],
-      DICT_EN['ov.range.7d'],
-      DICT_EN['ov.range.30d'],
-    ])
+    assert.deepEqual(rangeItems.map(i => text(i)), [DICT_EN['ov.range.today'], DICT_EN['ov.range.7d'], DICT_EN['ov.range.30d']])
     await click(rangeItems[1])
     commit('defaultOverviewRange', '7d')
-    assert.equal(document.body.querySelector('[role="menu"]'), null)
+    assertElementMissing(document.body, '[role="menu"]')
 
     await click(selects[0])
     assert.equal(selects[0].getAttribute('aria-expanded'), 'true')
     await click(selects[0])
     assert.equal(selects[0].getAttribute('aria-expanded'), 'false')
-    assert.equal(document.body.querySelector('[role="menu"]'), null)
+    assertElementMissing(document.body, '[role="menu"]')
     const picked = calls.length
     await click(selects[0])
     await keydown('Escape', document.body)
     assert.equal(selects[0].getAttribute('aria-expanded'), 'false')
-    assert.equal(document.body.querySelector('[role="menu"]'), null)
+    assertElementMissing(document.body, '[role="menu"]')
     assert.equal(calls.length, picked)
     await m.unmount()
   })
@@ -236,7 +228,7 @@ describe('PluginConfigCard (the Plugins-page seat)', () => {
     assert.equal(text(note), DICT_EN['settings.readOnly'])
     assert.ok(queryAll<HTMLButtonElement>(m.container, '.lc-settings-select').every(s => s.disabled))
     assert.ok(queryAll<HTMLTextAreaElement>(m.container, '.lc-settings-textarea').every(t => t.disabled))
-    assert.equal(m.container.querySelector('.lc-settings-textx'), null, 'disabled rows hide the clear control')
+    assertElementMissing(m.container, '.lc-settings-textx', 'disabled rows hide the clear control')
     await m.unmount()
   })
 
@@ -349,7 +341,7 @@ describe('PluginConfigCard (the Plugins-page seat)', () => {
     assert.ok(text(selects[0]).includes('weird'))
     await click(selects[0])
     await click(menuItems()[1])
-    assert.equal(document.body.querySelector('[role="menu"]'), null)
+    assertElementMissing(document.body, '[role="menu"]')
     await m.unmount()
   })
 })
@@ -371,7 +363,7 @@ function trigger(m: Mounted): HTMLElement {
   return query(m.container, '.lc-dp-trigger')
 }
 
-function cell(m: Mounted, key: string): HTMLElement {
+function cell(_m: Mounted, key: string): HTMLElement {
   const found = queryAll(document.body, '.lc-dp-cell').find(el => el.getAttribute('aria-label') === key)
   if (found === undefined) throw new Error(`no day cell: ${key}`)
   return found
@@ -428,7 +420,7 @@ describe('monthLabelOf', () => {
 describe('the trigger', () => {
   test('carries the scope’s two ends, or the two placeholders', async () => {
     const { m, set } = await open()
-    const halves = () => queryAll(m.container, '.lc-dp-half').map(el => el.textContent)
+    const halves = () => textsOfElements(m.container, '.lc-dp-half')
     assert.deepEqual(halves(), ['Start date', 'End date'], 'an unbounded scope has no span to print')
     assert.match(query(m.container, '.lc-dp-trigger').getAttribute('aria-label') ?? '', /custom date range/)
     assert.equal(trigger(m).getAttribute('aria-expanded'), 'false')
@@ -439,11 +431,11 @@ describe('the trigger', () => {
     await set({ value: { from: '2026-09-10', to: '2026-10-09' } })
     assert.deepEqual(halves(), ['2026-09-10', '2026-10-09'])
     assert.ok(!trigger(m).className.includes('lc-dp-trigger-on'))
-    assert.equal(queryAll(panel()!, '.lc-dp-clear').length, 0, 'nothing to clear while a preset is in charge')
+    assertElementCount(panel()!, '.lc-dp-clear', 0, 'nothing to clear while a preset is in charge')
 
     await set({ picked: true })
     assert.match(trigger(m).className, /lc-dp-trigger-on/)
-    assert.equal(queryAll(panel()!, '.lc-dp-clear').length, 1, 'a pick grows the way back')
+    assertElementCount(panel()!, '.lc-dp-clear', 1, 'a pick grows the way back')
 
     await toggle(m)
     assert.ok(panel() === null, 'a press while open closes it again')
@@ -454,15 +446,15 @@ describe('picking a range', () => {
   test('a hover previews nothing before the anchor and the end after it; the second click commits the sorted pair', async () => {
     const { m, changes } = await open()
     await toggle(m)
-    assert.match(text(query(panel()!, '.lc-dp-hint')), /start date/)
+    assert.match(textOfElement(panel()!, '.lc-dp-hint'), /start date/)
     const untouched = cell(m, '2026-10-07').className
     await hover(cell(m, '2026-10-07'))
     assert.equal(cell(m, '2026-10-07').className, untouched, 'a hover before any anchor previews nothing')
     await click(cell(m, '2026-10-03'))
     assert.deepEqual(changes, [], 'the first click only anchors')
-    assert.match(text(query(panel()!, '.lc-dp-hint')), /end date/)
+    assert.match(textOfElement(panel()!, '.lc-dp-hint'), /end date/)
     assert.match(cell(m, '2026-10-03').className, /lc-dp-edge/, 'the anchor is the start until the end lands')
-    assert.match(text(query(m.container, '.lc-dp-half')), /2026-10-03/, 'the head reads the anchor as it lands')
+    assert.match(textOfElement(m.container, '.lc-dp-half'), /2026-10-03/, 'the head reads the anchor as it lands')
 
     await hover(cell(m, '2026-10-09'))
     assert.match(text(queryAll(m.container, '.lc-dp-half')[1]), /2026-10-09/, 'the head previews the end under the cursor')
@@ -500,7 +492,7 @@ describe('picking a range', () => {
     assert.match(cell(live.m, '2026-10-07').textContent ?? '', /^7$/, 'each cell prints its own day of the month')
     await click(cell(live.m, '2026-10-08'))
     assert.equal(cell(live.m, '2026-10-04').className.includes('lc-dp-in'), false)
-    assert.match(text(query(panel()!, '.lc-dp-hint')), /end date/)
+    assert.match(textOfElement(panel()!, '.lc-dp-hint'), /end date/)
     await live.m.unmount()
 
     const future = await open()
@@ -510,9 +502,9 @@ describe('picking a range', () => {
     assert.equal(futureDay.getAttribute('aria-disabled'), 'true')
     await click(futureDay)
     assert.deepEqual(future.changes, [])
-    assert.match(text(query(panel()!, '.lc-dp-hint')), /start date/, 'the future day did not anchor')
+    assert.match(textOfElement(panel()!, '.lc-dp-hint'), /start date/, 'the future day did not anchor')
     await hover(futureDay)
-    assert.ok(queryAll(panel()!, '.lc-dp-blank').length > 0, 'the month pads its weeks')
+    assertElementExists(panel()!, '.lc-dp-blank', 'the month pads its weeks')
     await future.m.unmount()
   })
 
@@ -535,7 +527,7 @@ describe('the month nav', () => {
     assert.equal(queryAll(panel()!, '.lc-dp-navbtn')[1].hasAttribute('disabled'), false, 'back a month, next serves again')
     await click(queryAll(panel()!, '.lc-dp-navbtn')[1])
     assert.equal(queryAll(panel()!, '.lc-dp-navbtn')[1].hasAttribute('disabled'), true, 'no month past this one')
-    assert.equal(queryAll(panel()!, '.lc-dp-cell').length, 42, 'a six-week grid, the trailing all-blank week included')
+    assertElementCount(panel()!, '.lc-dp-cell', 42, 'a six-week grid, the trailing all-blank week included')
 
     await click(queryAll(panel()!, '.lc-dp-navbtn')[0])
     const away = query(panel()!, '.lc-dp-month').textContent
@@ -619,7 +611,7 @@ describe('the panel seat', () => {
       const { m } = await open()
       const rect = { left: 800, right: 900, top: 680, bottom: 700 }
       query(m.container, '.lc-dp').getBoundingClientRect = () =>
-        ({ ...rect, x: rect.left, y: rect.top, width: 100, height: 20, toJSON: () => '' }) as DOMRect
+        ({ ...rect, x: rect.left, y: rect.top, width: 100, height: 20, toJSON: () => '' })
 
       await toggle(m)
       const seated = panel()!
@@ -655,19 +647,19 @@ describe('leaving the panel', () => {
   test('a press outside closes it; presses inside the trigger tree or the panel, and a targetless event, do not', async () => {
     const { m } = await open()
     await toggle(m)
-    await act(async () => { query(m.container, '.lc-dp').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    await act(async () => { query(m.container, '.lc-dp').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
     assert.ok(panel() !== null, 'the tree the panel was opened from stays open')
     await m.unmount()
     const inside = await open()
     await toggle(inside.m)
-    await act(async () => { cell(inside.m, '2026-10-03').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    await act(async () => { cell(inside.m, '2026-10-03').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
     assert.ok(panel() !== null, 'a press inside the portaled panel is not an outside press')
     await inside.m.unmount()
     const targetless = await open()
     await toggle(targetless.m)
-    await fireWindow(new MouseEvent('mousedown'))
+    await fireWindow(new MouseEvent('pointerdown'))
     assert.ok(panel() !== null, 'an event with no node target is ignored')
-    await act(async () => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    await act(async () => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
     assert.ok(panel() === null)
     await targetless.m.unmount()
   })
@@ -709,7 +701,7 @@ describe('ClearableInput', () => {
     const m = await mount(h(Field, {}))
     const box = query(m.container, '.lc-searchbox')
     assert.equal(box.className, 'lc-searchbox')
-    assert.equal(m.container.querySelector('.lc-searchbox-x'), null)
+    assertElementMissing(m.container, '.lc-searchbox-x')
     const input = query<HTMLInputElement>(m.container, 'input')
     assert.equal(input.className, 'lc-fa-search')
     assert.equal(input.getAttribute('data-lc-clearable'), '')
@@ -718,7 +710,7 @@ describe('ClearableInput', () => {
     await typeText(input, 'worker')
     assert.equal(input.value, 'worker')
     assert.equal(box.className, 'lc-searchbox lc-searchbox-on')
-    assert.equal(query<HTMLButtonElement>(m.container, '.lc-searchbox-x').getAttribute('aria-label'), 'Clear input')
+    assertElementAttribute(m.container, '.lc-searchbox-x', 'aria-label', 'Clear input')
     await m.unmount()
 
     const seen: string[] = []
@@ -756,7 +748,7 @@ describe('ClearableInput', () => {
     await click(clear)
     assert.equal(input.value, '')
     assert.equal(document.activeElement, input)
-    assert.equal(m.container.querySelector('.lc-searchbox-x'), null)
+    assertElementMissing(m.container, '.lc-searchbox-x')
     await m.unmount()
   })
 

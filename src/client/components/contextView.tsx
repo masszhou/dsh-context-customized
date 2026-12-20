@@ -1,40 +1,36 @@
 import { createElement as h, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { Category, ContextEventRecord, RequestRecord, SurfaceNode, TimelineCounts } from '../../shared/types'
 import { TimelineReserved } from './timelineReserved'
-import { briefNodes, briefOf } from '../brief'
+import { briefNodes, briefOf } from '../../shared/brief'
 import { headlineOf } from '../headline'
-import type { ContextViewProps } from '../services'
-import { conversationNodesOf, headersOf, imageLoaderOf, projectionOf, seatKeyOf, seatOf, sessionAddressOf, unsupportedOf } from '../services'
-import type { ClientCtx, ConversationNodeLike } from '../services'
+import {
+  conversationBySeqOf, conversationNodesOf, headersOf, imageLoaderOf, projectionOf,
+  seatKeyOf, seatOf, sessionAddressOf, unsupportedOf,
+  workspaceOf, type ContextViewProps, type ClientCtx, type ConversationNodeLike,
+} from '../services'
 import { makeContentFetcher, makeHeaderFetcher, useHistoryFace } from '../historyPage'
 import { makeDeltaFetcher } from '../timelineSource'
 import { useContextSession } from '../sessionData'
 import { COLD_TIMELINE } from '../coldTimeline'
 import { makeDetailNote } from './detailNote'
 import { SkeletonPlot } from './skeleton'
-import { canOpenPathsOf, openPathVia, openResourceVia, workspaceOf } from '../services'
 import { makeAttachmentOpener } from '../attachmentSource'
-import { activityOf, activityOfOps, locateStepOf, previewAddressOf, surfaceSeqOf } from '../fileActivity'
-import type { FileEntry, FileOp } from '../fileActivity'
-import { commandsOf, programsOf, tallyOfCommands, viewsOf, surfaceSeqOf as commandSurfaceSeqOf } from '../commands'
-import type { Command } from '../commands'
-import type { ContextSettings } from '../settings'
-import { overviewThresholdOf } from '../settings'
-import { TIMELINE_METRICS, METRIC_TEXT, type TimelineMetric } from '../timelineMetric'
+import { activityOf, activityOfOps, locateStepOf, surfaceSeqOf, type FileOp } from '../fileActivity'
+import { commandsOf, programsOf, tallyOfCommands, viewsOf, surfaceSeqOf as commandSurfaceSeqOf, type Command } from '../commands'
+import { overviewThresholdOf, type ContextSettings } from '../settings'
+import { TIMELINE_METRICS, METRIC_TEXT, metricOfChoice, type TimelineMetric } from '../timelineMetric'
 import type { ViewKit } from '../viewkit'
 import { IconFlatList } from '../primitives'
 import { TimelineIcon } from './timelineIcon'
 import type { AgentHeads } from '../agentHeads'
 import { agentSelfOf, providerModelLabelOf } from '../agentTree'
-import { makeContextBrowser } from './browser'
-import type { CatFocus } from './browser'
+import { makeContextBrowser, type CatFocus } from './browser'
+import { StepPick } from './browserPick'
 import { makeAgentGraph } from './agentGraph'
 import { Donut } from './donut'
 import { makeCurrentComposition } from './currentComposition'
-import { EVENT_FILTERS, eventFilterLabelOf, makeEventList } from './events'
-import type { EventKindFilter } from './events'
-import { makeFileCard } from './fileCard'
-import type { FileFilter } from './fileCard'
+import { EVENT_FILTERS, eventFilterLabelOf, makeEventList, type EventKindFilter } from './events'
+import { makeFileCard, type FileFilter } from './fileCard'
 import { makeCardSkeletons } from './cardSkeletons'
 import { makeCommandPanel } from './commandPanel'
 import { makeCommandPager } from '../commandPages'
@@ -43,10 +39,11 @@ import { tallyEntriesOf } from '../tallySort'
 import { makePluginInfo } from './pluginInfo'
 import { makeUpgradeGate } from './upgradeGate'
 import { makeRequestDetail } from './requestDetail'
-import { makeStatsContext, makeSubagentCost } from './statsContext'
-import type { StatsEventKind, StatsJump } from './statsContext'
+import { makeStatsContext, makeSubagentCost, type StatsEventKind, type StatsJump } from './statsContext'
 import { makeStatsTiming } from './statsTiming'
 import { makeStatsTokens } from './statsTokens'
+import { useTokenWindow } from './tokenStrip'
+import { useStatsCardLink } from './statsLink'
 import { makeLegend, makeStackedBar } from './stackedBar'
 import { makeTimelineChart } from './timelineChart'
 import { aggregateByTurn, attachMarkers, boundaryIndex, jumpTargetOf, turnStepsOf } from './timelineModel'
@@ -55,14 +52,15 @@ import { stepStampOf } from './browserHelpers'
 import { assembleCached, cachedByData } from './derivedCache'
 import { useLazyMount } from './useLazyMount'
 import { useConversationSurface } from './useConversationSurface'
-import { dnaDeltaMaximaOf, timelineBandsOf } from '../dna'
-import type { TimelineBand } from '../dna'
+import { useContextViewRelay } from './useContextViewRelay'
+import { dnaDeltaMaximaOf, timelineBandsOf, type TimelineBand } from '../dna'
 
-import { activateViewTab, openContextSidebar, subscribeContextFocus, takeContextFocus, useFleetMemberFocus } from '../viewFocus'
+import { openFleetView, subscribeContextFocus, takeContextFocusRequest, useFleetMemberFocus, type ContextFocusRequest } from '../viewFocus'
 import { revealInScrollParent } from '../revealScroll'
 import { makeErrorBoundary } from './errorBoundary'
 import { trimRetentionMap } from '../retention'
 import { remoteStateOf } from './useRemoteState'
+import { useFileOpener, useFilePreview } from '../useFileOpener'
 
 const viewScroll = new Map<string, number>()
 
@@ -74,7 +72,7 @@ const NO_COUNTS: TimelineCounts = { turns: 0, steps: 0, injects: 0, compactions:
 const BOUNDARY_EVENT_KINDS: ReadonlySet<ContextEventRecord['kind']> = new Set([
   'compaction', 'prune', 'agent',
   'goal-create', 'goal-complete', 'todo-add', 'todo-done', 'ask',
-  'team-task-create', 'team-task-complete',
+  'team-task-create', 'team-task-complete', 'cua',
 ])
 function revealCard(root: HTMLElement | null, selector: string): void {
   /* v8 ignore start */
@@ -138,6 +136,7 @@ export function makeContextView(
     const { source, data: sessionData, pressure, breakdown, usage } = useContextSession(props)
     const data = sessionData ?? COLD_TIMELINE
     const ensurePart = source.ensurePart
+    const cardLink = useStatsCardLink()
     const headers = projectionOf(props, 'contextHeaders', headersOf)
     const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
     const [hoveredSeq, setHoveredSeq] = useState<number | null>(null)
@@ -162,10 +161,10 @@ export function makeContextView(
       setTimelineMode(mode)
       if (mode === 'delta' && !overview) setAdaptive(true)
     }
-    const [metric, setMetric] = useState<TimelineMetric>('duration')
+    const [metric, setMetric] = useState<TimelineMetric | null>(() => metricOfChoice(settings.defaultTimelineMetric()))
     const [focusTurn, setFocusTurn] = useState<number | null>(null)
     const [focusSeq, setFocusSeq] = useState<number | null>(null)
-    const [jumpSeq, setJumpSeq] = useState<number | null>(null)
+    const [jump, setJump] = useState<ContextFocusRequest | null>(null)
     const [hoverCat, setHoverCat] = useState<string | null>(null)
     const [focusCat, setFocusCat] = useState<string | null>(null)
     const [sidebarVisible, setSidebarVisible] = useState(true)
@@ -280,7 +279,7 @@ export function makeContextView(
 
     useEffect(() => {
       if (source.detailState !== 'ready') return
-      const timer = setTimeout(() => { ensurePart('spans') }, 0)
+      const timer = setTimeout(() => { ensurePart('spans'); ensurePart('nodes') }, 0)
       return () => { clearTimeout(timer) }
     }, [source.detailState, ensurePart])
     useEffect(() => {
@@ -343,8 +342,8 @@ export function makeContextView(
     }, [])
     const hasFamilyView = settings.fleetTab() === 'show' || settings.defaultPlacement() !== 'tab'
     const onTeamClick = useCallback((): void => {
-      if (!activateViewTab(t('tab.fleet'))) openContextSidebar(ctx)
-    }, [t])
+      openFleetView(ctx, t('tab.fleet'))
+    }, [ctx, t])
     const onToolPick = useCallback((tool: string): void => {
       const inSkill = data.nodes.some(n => n.tool === tool && n.cat === 'skill')
       setCatFocus(inSkill ? { cat: 'skill' } : { cat: 'tool', query: tool })
@@ -372,15 +371,15 @@ export function makeContextView(
       scroller.scrollTop = viewScroll.get(sessionId) ?? 0
     }, [sessionId, data])
 
-    useLayoutEffect(() => {
-      return () => {
+    useLayoutEffect(() =>
+      () => {
         if (typeof sessionId !== 'string' || sessionId === '') return
         const scroller = scrollerRef.current
         if (scroller === null) return
         viewScroll.set(sessionId, scroller.scrollTop)
         trimRetentionMap(viewScroll, 'viewScroll')
       }
-    }, [sessionId])
+    , [sessionId])
 
     const requests = data.requests
     const events = data.events
@@ -446,34 +445,57 @@ export function makeContextView(
     useEffect(() => {
       if (typeof sessionId !== 'string' || sessionId === '') return
       const take = (): void => {
-        const seq = takeContextFocus(sessionId)
-        if (seq !== null) setJumpSeq(seq)
+        const request = takeContextFocusRequest(sessionId)
+        if (request !== null) setJump(request)
       }
       take()
       return subscribeContextFocus(take)
     }, [sessionId])
 
+    useContextViewRelay(sessionId, (target) => {
+      if (target === 'commands') {
+        setCommandReveal(n => n + 1)
+        return
+      }
+      const cat = typeof target === 'object' ? target.cat : target === 'tools' ? 'tool' : target === 'skills' ? 'skill' : null
+      if (cat !== null) {
+        setCatFocus({ cat })
+        revealCard(rootRef.current, '.lc-col-browser')
+        return
+      }
+      revealCard(rootRef.current, target === 'current' ? '[data-lc-current]' : '[data-lc-timeline]')
+    })
+
     const detailReady = source.detailState === 'ready' || source.detailState === 'legacy'
     useEffect(() => {
-      if (jumpSeq === null || !detailReady) return
-      setJumpSeq(null)
-      const target = jumpTargetOf(aggregateByTurn(requests), jumpSeq)
+      if (jump === null || !detailReady) return
+      setJump(null)
+      const target = jump.mode === 'step'
+        ? jumpTargetOf(requests, jump.seq)
+        : jumpTargetOf(aggregateByTurn(requests), jump.seq)
       if (target === null) return
-      setGranularity('turn')
+      if (jump.overview !== undefined) setOverview(jump.overview)
+      if (jump.timelineMode !== undefined) {
+        setTimelineMode(jump.timelineMode)
+        setAdaptive(jump.timelineMode === 'delta')
+        setDna(false)
+      }
+      setGranularity(jump.mode)
       setSelectedSeq(target.seq)
-      setFocusTurn(target.turn ?? 0)
-      /* v8 ignore next 2 */
-      const anchor = rootRef.current?.querySelector('[data-lc-current]') ?? null
-      if (anchor !== null) revealInScrollParent(anchor)
-    }, [jumpSeq, data, requests, detailReady])
+      if (jump.mode === 'step') {
+        setFocusTurn(null)
+        setFocusSeq(target.seq)
+        revealCard(rootRef.current, '[data-lc-timeline]')
+      } else {
+        setFocusSeq(null)
+        setFocusTurn(target.turn ?? 0)
+        revealCard(rootRef.current, '[data-lc-current]')
+      }
+    }, [jump, data, requests, detailReady])
 
     const briefList = useMemo(() => cachedByData(data, 'briefList', () => briefNodes(data)), [data])
     const convNodes = conversationNodesOf(props)
-    const bySeq = useMemo(() => {
-      const m = new Map<number, ConversationNodeLike>()
-      for (const n of convNodes ?? []) m.set(n.seq, n)
-      return m
-    }, [convNodes])
+    const bySeq = useMemo(() => conversationBySeqOf(convNodes ?? []), [convNodes])
 
     let pinnedIdx = -1
     for (let i = 0; i < displayRequests.length; i++) if (displayRequests[i].seq === selectedSeq) pinnedIdx = i
@@ -538,26 +560,8 @@ export function makeContextView(
       return { runs: stats?.runs ?? 0, top }
     }, [fullCommandList, data, workspace])
     const hasCommands = fullCommandList.length > 0 || (data.commandStats?.runs ?? 0) > 0
-    const [canOpenPaths, setCanOpenPaths] = useState(false)
-    useEffect(() => {
-      let live = true
-      void canOpenPathsOf(ctx).then((can) => { if (live) setCanOpenPaths(can) })
-      return () => { live = false }
-    }, [ctx])
-    const fileOpener = useMemo(
-      () => (canOpenPaths ? openPathVia(ctx) : undefined),
-      [canOpenPaths, ctx],
-    )
-    const previewOpener = useMemo(() => openResourceVia(ctx), [ctx])
-    const previewFile = useMemo(
-      () => previewOpener === undefined
-        ? undefined
-        : (entry: FileEntry): boolean => {
-          const address = previewAddressOf(entry.path, entry.form, entry.pattern, sessionKey, workspace)
-          return address !== undefined && previewOpener(address)
-        },
-      [previewOpener, sessionKey, workspace],
-    )
+    const fileOpener = useFileOpener(ctx)
+    const previewFile = useFilePreview(ctx, sessionKey, workspace)
     const openAttachment = useMemo(
       () => makeAttachmentOpener(ctx, typeof sessionId === 'string' ? sessionId : undefined, workspace),
       [ctx, sessionId, workspace],
@@ -566,7 +570,7 @@ export function makeContextView(
       const seq = surfaceSeqOf(op)
       const step = locateStepOf(requests, seq, op.gone)
       if (step === null) return
-      setNodeFocus({ step, key: 'n' + String(seq), cat: 'tool' })
+      setNodeFocus({ step, key: `n${String(seq)}`, cat: 'tool' })
     }, [requests])
     const locateCommand = useCallback((rec: Command): void => {
       const seq = commandSurfaceSeqOf(rec)
@@ -574,7 +578,7 @@ export function makeContextView(
       if (seq === undefined) return
       const step = locateStepOf(requests, seq, rec.gone)
       if (step === null) return
-      setNodeFocus({ step, key: 'n' + String(seq), cat: 'tool' })
+      setNodeFocus({ step, key: `n${String(seq)}`, cat: 'tool' })
       revealBrowserIfOffscreen(rootRef.current)
     }, [requests])
     const locateNode = useCallback((node: SurfaceNode, isResponse: boolean): void => {
@@ -582,18 +586,18 @@ export function makeContextView(
       if (activeReq === null) return
       const next = isResponse && activeIdx + 1 < displayRequests.length ? displayRequests[activeIdx + 1] : null
       const step: number | 'live' = isResponse ? (next !== null ? next.seq : 'live') : activeReq.seq
-      setNodeFocus({ step, key: 'n' + String(node.seq), cat: node.cat })
+      setNodeFocus({ step, key: `n${String(node.seq)}`, cat: node.cat })
       revealBrowserIfOffscreen(rootRef.current)
     }, [activeReq, activeIdx, displayRequests])
 
-    const nodeOfSeq = useMemo(() => {
-      return cachedByData(data, 'nodeOfSeq', () => {
+    const nodeOfSeq = useMemo(() =>
+      cachedByData(data, 'nodeOfSeq', () => {
         const m = new Map<number, SurfaceNode>()
         for (const n of data.nodes) m.set(n.seq, n)
         for (const n of data.archive) m.set(n.seq, n)
         return m
       })
-    }, [data])
+    , [data])
     const canEventFocus = useCallback((ev: ContextEventRecord): boolean => (
       BOUNDARY_EVENT_KINDS.has(ev.kind) ? boundaryIndex(requests, ev.seq) >= 0 : true
     ), [requests])
@@ -620,7 +624,7 @@ export function makeContextView(
       const node = nodeOfSeq.get(ev.seq)
       const step = locateStepOf(requests, ev.seq, node?.gone)
       if (step === null) return
-      setNodeFocus({ step, key: 'n' + String(ev.seq), cat: node?.cat ?? 'inject' })
+      setNodeFocus({ step, key: `n${String(ev.seq)}`, cat: node?.cat ?? 'inject' })
       revealCard(rootRef.current, '.lc-col-browser')
     }, [requests, nodeOfSeq, revealStep])
     const selectStep = useCallback((seq: number | null): void => {
@@ -631,10 +635,11 @@ export function makeContextView(
     const markerOf = (req: RequestRecord): ContextEventRecord | undefined => {
       const i = displayRequests.indexOf(req)
       /* v8 ignore next 1 */
-      return i >= 0 ? markers[i] : undefined
+      return markers[i]
     }
 
     const spansReserved = source.detailState !== 'legacy' && source.detailState !== 'failed' && data.spans === undefined
+    const token = useTokenWindow(sessionId, data, source.detailState, counts.steps, usage, breakdown)
     const head = headlineOf(data, pressure, breakdown)
 
     let activeTurn: number | null = hoverTurn
@@ -687,7 +692,7 @@ export function makeContextView(
           <span className="lc-gran lc-timeline-mods" role="group">
             <button
               type="button"
-              className={'lc-gran-btn' + (dna ? ' lc-gran-on' : '')}
+              className={`lc-gran-btn${dna ? ' lc-gran-on' : ''}`}
               aria-pressed={dna}
               title={t('timeline.dnaTip')}
               onClick={() => {
@@ -698,7 +703,7 @@ export function makeContextView(
             >{t('timeline.dna')}</button>
             <button
               type="button"
-              className={'lc-gran-btn' + (adaptive ? ' lc-gran-on' : '')}
+              className={`lc-gran-btn${adaptive ? ' lc-gran-on' : ''}`}
               aria-pressed={adaptive}
               title={t('timeline.adaptiveHint')}
               onClick={() => {
@@ -709,7 +714,7 @@ export function makeContextView(
             >{t('timeline.adaptive')}</button>
             <button
               type="button"
-              className={'lc-gran-btn' + (overview ? ' lc-gran-on' : '')}
+              className={`lc-gran-btn${overview ? ' lc-gran-on' : ''}`}
               aria-pressed={overview}
               title={t('timeline.overviewTip')}
               onClick={() => {
@@ -719,39 +724,38 @@ export function makeContextView(
               }}
             >{t('timeline.overview')}</button>
           </span>
-          <span className="lc-gran lc-timeline-metric" role="group">
-            {TIMELINE_METRICS.map(id => (
-              <button
-                key={id}
-                type="button"
-                className={'lc-gran-btn' + (metric === id ? ' lc-gran-on' : '')}
-                aria-pressed={metric === id}
-                title={t(METRIC_TEXT[id].tip)}
-                onClick={() => { setMetric(id) }}
-              >{t(METRIC_TEXT[id].label)}</button>
-            ))}
+          <span className="lc-timeline-metric">
+            <StepPick
+              value={metric ?? 'none'}
+              options={[
+                ...TIMELINE_METRICS.map(id => ({ value: id, label: t(METRIC_TEXT[id].label), title: t(METRIC_TEXT[id].tip) })),
+                { value: 'none', label: t('timeline.none'), title: t('timeline.noneTip'), ariaLabel: t('timeline.noneAria') },
+              ]}
+              ariaLabel={t('timeline.metric')}
+              onChange={(next) => { setMetric(metricOfChoice(next)) }}
+            />
           </span>
           <div className="lc-timeline-ctl">
             <div className="lc-gran">
               <button
-                className={'lc-gran-btn' + (granularity === 'step' ? ' lc-gran-on' : '')}
+                className={`lc-gran-btn${granularity === 'step' ? ' lc-gran-on' : ''}`}
                 aria-pressed={granularity === 'step'}
                 onClick={() => { setGranularity('step') }}
               >{t('gran.step')}</button>
               <button
-                className={'lc-gran-btn' + (granularity === 'turn' ? ' lc-gran-on' : '')}
+                className={`lc-gran-btn${granularity === 'turn' ? ' lc-gran-on' : ''}`}
                 aria-pressed={granularity === 'turn'}
                 onClick={() => { setGranularity('turn') }}
               >{t('gran.turn')}</button>
             </div>
             <div className="lc-gran" title={t('gran.modeHint')}>
               <button
-                className={'lc-gran-btn' + (timelineMode === 'total' ? ' lc-gran-on' : '')}
+                className={`lc-gran-btn${timelineMode === 'total' ? ' lc-gran-on' : ''}`}
                 aria-pressed={timelineMode === 'total'}
                 onClick={() => { switchTimelineMode('total') }}
               >{t('gran.total')}</button>
               <button
-                className={'lc-gran-btn' + (timelineMode === 'delta' ? ' lc-gran-on' : '')}
+                className={`lc-gran-btn${timelineMode === 'delta' ? ' lc-gran-on' : ''}`}
                 aria-pressed={timelineMode === 'delta'}
                 onClick={() => { switchTimelineMode('delta') }}
               >{t('gran.delta')}</button>
@@ -813,6 +817,7 @@ export function makeContextView(
                 onLocate={locateNode}
                 hoverKey={timelineHoverCat}
                 onHoverKey={handleHoverKey}
+                workspace={workspace}
               />
             </div>
           )}
@@ -845,6 +850,7 @@ export function makeContextView(
         onDeltaChange={(on) => { switchTimelineMode(on ? 'delta' : 'total') }}
         locale={activeLocale}
         session={sessionKey}
+        workspace={workspace}
       />
     )
 
@@ -868,10 +874,10 @@ export function makeContextView(
           </div>
         )}
         <div className="lc-cols lc-head">
-          <StatsTokens usage={usage} current={data.current} breakdown={breakdown}
-            generatedReasoning={data.generatedReasoning} generatedAnswerTokens={data.generatedAnswerTokens}
-            generatedCallTokens={data.generatedCallTokens} />
-          <StatsTiming timing={data.timing ?? null} spans={data.spans} locale={activeLocale} reserve={spansReserved} />
+          <StatsTokens {...token.stats} locale={activeLocale} nodes={token.nodes} requests={token.requests} reserve={token.reserve}
+            linkKey={cardLink.tokenLink} onLink={cardLink.onTokenHover} />
+          <StatsTiming timing={data.timing ?? null} spans={data.spans} requests={data.requests}
+            locale={activeLocale} reserve={spansReserved} linkKey={cardLink.timingLink} onLink={cardLink.onTimingHover} />
         </div>
 
         <div className="lc-cols lc-cols-main">
@@ -899,7 +905,7 @@ export function makeContextView(
                       <button
                         key={k}
                         data-kind={k}
-                        className={'lc-gran-btn lc-kind-' + k + (active ? ' lc-gran-on' : '')}
+                        className={`lc-gran-btn lc-kind-${k}${active ? ' lc-gran-on' : ''}`}
                         aria-pressed={active}
                         onClick={() => { setKindFilter(k) }}
                       >

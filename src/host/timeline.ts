@@ -1,12 +1,10 @@
 import { z } from 'zod'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { Config, FoldBounds } from './config'
-import { resolveBounds } from './config'
+import { resolveBounds, type Config, type FoldBounds } from './config'
 import type { WiredProjection } from './projection'
-import type { ContextTimeline } from '../shared/types'
+import { TIMING_OPTIONAL_KEYS, TOKEN_PART_KEYS, type ContextTimeline, type TimingOptionalKey } from '../shared/types'
 import { applyTimeline } from './fold'
-import { createTimelineState } from './foldState'
-import type { TimelineState } from './foldState'
+import { createTimelineState, type TimelineState } from './foldState'
 import { buildTimelineHead, buildTimelineView } from './foldWire'
 import { withCost, type CostSource } from './cost'
 
@@ -34,6 +32,18 @@ const systemPromptNodeSchema = z.object({
   seq: z.number().int().nonnegative(),
   time: z.number(),
   tokens: z.number().int().nonnegative(),
+  position: z.number().int().nonnegative().optional(),
+  gone: z.number().int().nonnegative().optional(),
+  sections: z.array(z.object({
+    name: z.string(),
+    order: z.number().optional(),
+    state: z.enum(['active', 'retired']),
+    contentIndex: z.number().int().nonnegative().optional(),
+    noticeIndex: z.array(z.number().int().nonnegative()).optional(),
+  }).strict()).optional(),
+  reset: z.boolean().optional(),
+  complete: z.boolean().optional(),
+  rebuilt: z.boolean().optional(),
 }).strict()
 
 const requestRecordSchema = z.object({
@@ -63,7 +73,7 @@ const contextEventSchema = z.object({
   kind: z.enum([
     'compaction', 'prune', 'inject', 'model', 'mode', 'agent',
     'goal-create', 'goal-complete', 'todo-add', 'todo-done', 'ask',
-    'team-task-create', 'team-task-complete',
+    'team-task-create', 'team-task-complete', 'cua',
   ]),
   form: z.string().optional(),
   tokens: z.number().optional(),
@@ -136,9 +146,7 @@ const commandSchema = z.object({
   gone: z.number().int().nonnegative().optional(),
 }).strict()
 
-const commandStateSchema = commandSchema.extend({
-  call: z.string().optional(),
-}).strict()
+const commandStateSchema = commandSchema.extend({ call: z.string().optional() }).strict()
 
 const commandStatsSchema = z.object({
   runs: z.number().int().nonnegative(),
@@ -174,44 +182,50 @@ const costBucketsSchema = z.object({
   output: z.number().int().nonnegative(),
 }).strict()
 
-const costModelSchema = z.object({
-  peak: costBucketsSchema.optional(),
-  off: costBucketsSchema.optional(),
-}).strict()
+const costModelSchema = z.object({ peak: costBucketsSchema.optional(), off: costBucketsSchema.optional() }).strict()
 
 const costModelsSchema = z.record(z.string(), costModelSchema)
 
 export const costUsageSchema = z.record(z.string(), costModelsSchema)
 
-const toolTimingSchema = z.object({
-  calls: z.number().int().nonnegative(),
-  ms: z.number().nonnegative(),
-}).strict()
+const toolTimingSchema = z.object({ calls: z.number().int().nonnegative(), ms: z.number().nonnegative() }).strict()
 
-const timingTotalsSchema = z.object({
+const timingOptionalValidators: Record<TimingOptionalKey, z.ZodNumber> = {
+  reasoningMs: z.number().nonnegative(),
+  reasoningBlocks: z.number().int().nonnegative(),
+  textMs: z.number().nonnegative(),
+  textBlocks: z.number().int().nonnegative(),
+  toolArgMs: z.number().nonnegative(),
+  toolArgBlocks: z.number().int().nonnegative(),
+  speedTokens: z.number().nonnegative(),
+  speedMs: z.number().nonnegative(),
+  idleMs: z.number().nonnegative(),
+}
+const timingOptionalFields = Object.fromEntries(TIMING_OPTIONAL_KEYS.map(key => [key, timingOptionalValidators[key].optional()]))
+const timingBaseFields = {
   wallMs: z.number().nonnegative(),
   ttftMs: z.number().nonnegative(),
   genMs: z.number().nonnegative(),
-  reasoningMs: z.number().nonnegative().optional(),
-  reasoningBlocks: z.number().int().nonnegative().optional(),
-  textMs: z.number().nonnegative().optional(),
-  textBlocks: z.number().int().nonnegative().optional(),
-  toolArgMs: z.number().nonnegative().optional(),
-  toolArgBlocks: z.number().int().nonnegative().optional(),
-  speedTokens: z.number().nonnegative().optional(),
-  speedMs: z.number().nonnegative().optional(),
+  ...timingOptionalFields,
   calls: z.number().int().nonnegative(),
   toolsMs: z.number().nonnegative(),
-  toolBusyMs: z.number().nonnegative().optional(),
-  idleMs: z.number().nonnegative().optional(),
   toolCalls: z.number().int().nonnegative(),
+}
+const timingTotalsSchema = z.object({
+  ...timingBaseFields,
+  toolBusyMs: z.number().nonnegative().optional(),
   tools: z.record(z.string(), toolTimingSchema),
 }).strict()
-
-const unsupportedSchema = z.object({
-  current: z.string(),
-  minimum: z.string(),
+const timingDaySchema = z.object({
+  ...timingBaseFields,
+  toolBusyMs: z.number().nonnegative(),
 }).strict()
+
+const tokenPartTotalsSchema = z.object(Object.fromEntries(
+  TOKEN_PART_KEYS.map(key => [key, z.number().int().nonnegative().optional()]),
+)).strict()
+
+const unsupportedSchema = z.object({ current: z.string(), minimum: z.string() }).strict()
 
 const countsSchema = z.object({
   turns: z.number().int().nonnegative(),
@@ -235,15 +249,11 @@ const tallySchema = z.record(z.string(), z.number().int().nonnegative())
 const costFaceSchema = z.object({
   provider: z.string(),
   model: z.string(),
-  rate: z.object({
-    hit: z.number(),
-    miss: z.number(),
-    write: z.number(),
-    out: z.number(),
-  }).strict(),
+  rate: z.object({ hit: z.number(), miss: z.number(), write: z.number(), out: z.number() }).strict(),
   via: z.string(),
   confidence: z.enum(['high', 'medium', 'low']),
   canonical: z.string().optional(),
+  deepseekPeak: z.literal(true).optional(),
 }).strict()
 
 const costMissSchema = z.object({
@@ -276,6 +286,7 @@ export const contextTimelineSchema = z.object({
   toolCalls: z.number().int().nonnegative().optional(),
   toolTally: tallySchema.optional(),
   programTally: tallySchema.optional(),
+  skillNames: z.array(z.string()).optional(),
   humanInputs: z.number().int().nonnegative().optional(),
   answers: z.number().int().nonnegative().optional(),
   lastUser: z.string().optional(),
@@ -287,7 +298,10 @@ export const contextTimelineSchema = z.object({
   cost: costUsageSchema.optional(),
   costRead: sessionCostReadSchema.optional(),
   timing: timingTotalsSchema.optional(),
+  timingDays: z.record(z.string(), timingDaySchema).optional(),
+  tokenDays: z.record(z.string(), tokenPartTotalsSchema).optional(),
   systems: z.array(systemPromptNodeSchema).optional(),
+  systemArchive: z.array(systemPromptNodeSchema).optional(),
   nodes: z.array(surfaceNodeSchema).optional(),
   droppedNodes: z.number().int().nonnegative().optional(),
   archive: z.array(surfaceNodeSchema).optional(),
@@ -315,6 +329,7 @@ const timelineStateSchema = z.object({
   }).strict(),
   systemTokens: z.number().int().nonnegative(),
   systems: z.array(systemPromptNodeSchema).optional(),
+  systemArchive: z.array(systemPromptNodeSchema).optional(),
   toolsTokens: z.number().int().nonnegative(),
   model: z.string().optional(),
   provider: z.string().optional(),
@@ -343,13 +358,12 @@ const timelineStateSchema = z.object({
   generatedCallTokens: z.number().int().nonnegative().optional(),
   archiveFloor: z.number().optional(),
   timing: timingTotalsSchema.optional(),
+  timingDays: z.record(z.string(), timingDaySchema).optional(),
+  tokenDays: z.record(z.string(), tokenPartTotalsSchema).optional(),
   humanInputs: z.number().int().nonnegative().optional(),
   answers: z.number().int().nonnegative().optional(),
   lastUser: z.string().optional(),
-  stepStart: z.object({
-    time: z.number(),
-    firstToken: z.number().optional(),
-  }).strict().optional(),
+  stepStart: z.object({ time: z.number(), firstToken: z.number().optional() }).strict().optional(),
   stepWaits: z.array(z.object({ start: z.number(), end: z.number() }).strict()).optional(),
   stepApprovals: z.record(z.string(), z.number()).optional(),
   stepRequestSeq: z.number().optional(),
@@ -358,6 +372,7 @@ const timelineStateSchema = z.object({
   callNames: z.record(z.string(), z.object({
     name: z.string(),
     start: z.number(),
+    day: z.string().optional(),
     argsRaw: z.string().optional(),
     transport: z.literal(true).optional(),
   }).strict()),
@@ -381,13 +396,14 @@ const timelineStateSchema = z.object({
   stepSpans: z.array(timingSpanSchema).optional(),
   pendingCodeOps: z.record(z.string(), z.array(fileOpSchema)).optional(),
   pendingCodeStarts: z.record(z.string(), z.number()).optional(),
+  cuaMarkedReqSeq: z.number().int().optional(),
   toolTally: tallySchema.optional(),
   programTally: tallySchema.optional(),
   commandCalls: z.array(z.string()).optional(),
   commandCallsOverflow: z.boolean().optional(),
 }) as unknown as z.ZodType<TimelineState>
 
-export const TIMELINE_STATE_VERSION = 48
+export const TIMELINE_STATE_VERSION = 53
 
 export function createContextTimelineDefinition(
   config: Config,

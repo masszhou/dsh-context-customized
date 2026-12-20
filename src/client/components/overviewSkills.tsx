@@ -33,7 +33,7 @@ function originLabelOf(t: ViewKit['t'], info: SkillInfo): string {
 
 function descriptionOf(info: SkillInfo): string {
   const flat = info.description.replace(/\s+/g, ' ').trim()
-  return flat.length > MAX_DESC ? flat.slice(0, MAX_DESC) + '…' : flat
+  return flat.length > MAX_DESC ? `${flat.slice(0, MAX_DESC)}…` : flat
 }
 
 function usageLineOf(kit: ViewKit, s: TallyStat): string {
@@ -65,7 +65,7 @@ interface HoverRow {
 
 export interface OverviewSkillsProps {
   stats: TallyStat[]
-  day?: string | null
+  scope?: string
   selected?: string | null
   onSelect?: (name: string | null) => void
   catalog?: ReadonlyMap<string, SkillInfo> | null
@@ -85,7 +85,7 @@ export function makeOverviewSkills(kit: ViewKit): (props: OverviewSkillsProps) =
     const hoverStat = hoverRow === null ? undefined : stats.find(s => s.name === hoverRow.name)
 
     useEffect(() => {
-      if (hoverRow === null) return undefined
+      if (hoverRow === null) return
       const retract = (): void => { setHoverRow(null) }
       window.addEventListener('resize', retract)
       window.addEventListener('scroll', retract, true)
@@ -180,7 +180,7 @@ export function makeOverviewSkills(kit: ViewKit): (props: OverviewSkillsProps) =
       const origin = info === undefined ? '' : originLabelOf(t, info)
       const description = info === undefined ? '' : descriptionOf(info)
       const pinned = props.selected === hoverStat.name
-      const shown = spot !== null && spot.forRow === hoverRow ? spot : null
+      const shown = spot?.forRow === hoverRow ? spot : null
       return createPortal(
         <div
           ref={bubbleRef}
@@ -207,7 +207,7 @@ export function makeOverviewSkills(kit: ViewKit): (props: OverviewSkillsProps) =
       <TallyCard
         icon={<IconSkill size={14} />}
         title={t('stats.skills')}
-        day={props.day}
+        scope={props.scope}
         summary={t('ov.skills.summary', { skills: fmt(stats.length), loads: fmt(total) })}
       >
         {!pinnedRowVisible && detailBlock}

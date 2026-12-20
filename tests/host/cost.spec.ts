@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { type CatalogService } from '../../src/host/catalog'
 import { createCostSource, withCost, withDetailCost } from '../../src/host/cost'
+import { createContextTimelineDefinition } from '../../src/host/timeline'
 import { pricesBookOf, type ModelBook } from '../../src/shared/pricing'
 import { type SessionCostUsage } from '../../src/shared/types'
+import { assistantMessage, header } from './helpers/events'
 
 describe('cost', () => {
 
@@ -25,11 +27,7 @@ const BOOK_PAYLOAD = {
       },
     },
   },
-  mystery: {
-    models: {
-      unknown: { cost: { input: 1, output: 2 } },
-    },
-  },
+  mystery: { models: { unknown: { cost: { input: 1, output: 2 } } } },
 }
 
 function bookOf(): ModelBook {
@@ -73,30 +71,24 @@ describe('host cost source', () => {
   test('computes USD with the DeepSeek peak factor and resolves price faces', () => {
     const cost = createCostSource(catalogOf(bookOf()))
     assert.equal(cost.ready(), true)
-    const read = cost.read(USING)
-    assert.ok(read !== undefined)
+    const read = cost.read(USING)!
     assert.equal(read.ready, true)
     const peak = (0.15 + 0.003 + 0.6) * 2
     const off = 0.15 + 0.6
     assert.ok(Math.abs((read.usd ?? 0) - (peak + off)) < 1e-9)
-    assert.deepEqual(read.faces?.map(face => [face.provider, face.model, face.via, face.confidence]), [
-      ['deepseek', 'deepseek-v4-flash', 'direct', 'high'],
-    ])
+    assert.deepEqual(read.faces?.map(face => [face.provider, face.model, face.via, face.confidence]), [['deepseek', 'deepseek-v4-flash', 'direct', 'high']])
+    assert.equal(read.faces?.[0].deepseekPeak, true)
     assert.equal(read.misses, undefined)
     assert.ok(Math.abs((cost.usd(USING) ?? 0) - (peak + off)) < 1e-9)
   })
 
   test('reports unpriced models as misses and an empty usage without money', () => {
     const cost = createCostSource(catalogOf(bookOf()))
-    const read = cost.read({
-      ghost: { phantom: { peak: { uncached: 10, cacheRead: 0, cacheWrite: 0, output: 0 } } },
-    })
-    assert.ok(read !== undefined)
+    const read = cost.read({ ghost: { phantom: { peak: { uncached: 10, cacheRead: 0, cacheWrite: 0, output: 0 } } } })!
     assert.equal(read.usd, null)
     assert.equal(read.faces, undefined)
     assert.deepEqual(read.misses?.map(miss => miss.provider), ['ghost'])
-    const empty = cost.read({})
-    assert.ok(empty !== undefined)
+    const empty = cost.read({})!
     assert.equal(empty.usd, null)
     assert.equal(empty.ready, true)
     assert.equal(empty.faces, undefined)
@@ -105,10 +97,7 @@ describe('host cost source', () => {
 
   test('resolves a face without a canonical id and reports ambiguous candidates', () => {
     const plain = createCostSource(catalogOf(bookOf()))
-    const read = plain.read({
-      mystery: { unknown: { peak: { uncached: 2, cacheRead: 0, cacheWrite: 0, output: 0 } } },
-    })
-    assert.ok(read !== undefined)
+    const read = plain.read({ mystery: { unknown: { peak: { uncached: 2, cacheRead: 0, cacheWrite: 0, output: 0 } } } })!
     assert.equal(read.faces?.[0].canonical, undefined)
     assert.ok((read.usd ?? 0) > 0)
     const ambiguousBook = pricesBookOf({
@@ -118,10 +107,19 @@ describe('host cost source', () => {
     assert.ok(ambiguousBook !== null)
     const ambiguous = createCostSource(catalogOf(ambiguousBook)).read({
       zzz: { shared: { peak: { uncached: 1, cacheRead: 0, cacheWrite: 0, output: 0 } } },
-    })
-    assert.ok(ambiguous !== undefined)
+    })!
     assert.equal(ambiguous.usd, null)
     assert.deepEqual(ambiguous.misses?.map(miss => [miss.reason, miss.candidates]), [['ambiguous', 2]])
+  })
+
+  test('the timeline wire schema accepts a cost read carrying the DeepSeek peak flag', () => {
+    const def = createContextTimelineDefinition({}, () => false, createCostSource(catalogOf(bookOf())))
+    let state = def.init()
+    state = def.apply(state, header(1, { provider: 'unmapped', model: 'deepseek-v4-flash' }) as never)
+    state = def.apply(state, assistantMessage(2, { usage: { inputTokens: 100 } }) as never)
+    const view = def.wire.view(state)
+    assert.equal(view.costRead?.faces?.[0].deepseekPeak, true)
+    assert.doesNotThrow(() => def.wire.viewSchema.parse(view))
   })
 
   test('adds costRead to timeline-shaped values only when a usage exists', () => {

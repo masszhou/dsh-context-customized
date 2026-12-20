@@ -1,3 +1,4 @@
+import type { Session } from '@deepseek-ai/dsh-session'
 import type { TimelineEvent } from '../../../src/host/fold'
 import type { ContentBlock, MessageSource } from '../../../src/host/pricing'
 
@@ -106,12 +107,7 @@ export function assistantAttempt(seq: number, opts: {
   stream?: unknown
   time?: number
 }): TimelineEvent {
-  return {
-    type: 'assistant/attempt',
-    seq,
-    time: at(opts.time),
-    data: { turn: opts.turn, step: opts.step, stream: opts.stream },
-  }
+  return { type: 'assistant/attempt', seq, time: at(opts.time), data: { turn: opts.turn, step: opts.step, stream: opts.stream } }
 }
 
 export function systemMessage(seq: number, opts: {
@@ -279,4 +275,15 @@ export function manyEvents(count: number): TimelineEvent[] {
       : assistantMessage(seq, { turn: seq, step: seq, usage: { inputTokens: 10, outputTokens: 5 } }))
   }
   return events
+}
+
+export function appendRealEnvelopes(session: Session): void {
+  session.append('request/header', { header: { config: { model: 'deepseek-v4-flash', provider: 'deepseek' } }, reason: 'initial' })
+  session.append('user/message', { content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } } as never, { surfaceOp: 'append' })
+  session.append('assistant/message', {
+    turn: 1,
+    step: 0,
+    message: { content: [{ type: 'text', text: 'hello' }] },
+    usage: { inputTokens: 10, outputTokens: 5 },
+  } as never, { surfaceOp: 'append' })
 }

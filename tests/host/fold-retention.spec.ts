@@ -184,8 +184,12 @@ describe('trimState archive pruning', () => {
     const bytes = stateBytesOf(rich)
     assert.ok(bytes > small)
     assert.equal(stateBytesOf(rich), bytes)
+    assert.ok(stateBytesOf({ ...base, systemArchive: [{ seq: 1, time: 1, tokens: 1, gone: 2 }] }) > small)
+    const plainSystem = [{ seq: 1, time: 1, tokens: 1 }]
+    const sectionedSystem = [{ ...plainSystem[0], sections: [{ name: 'harness:identity', order: -1000, state: 'active' as const, noticeIndex: [0, 1] }, { name: 'plain', order: 0, state: 'active' as const }] }]
+    assert.ok(stateBytesOf({ ...base, systems: sectionedSystem }) > stateBytesOf({ ...base, systems: plainSystem }))
     const noSkills = { ...base, totals: { turns: 0, steps: 0, events: 0, injects: 0, compactions: 0, prunes: 0, modelSwitches: 0 } as never }
-    assert.ok(stateBytesOf(noSkills) >= small)
+    assert.equal(stateBytesOf(noSkills), small, 'a re-declared all-zero totals leaves the estimate unchanged')
   })
 })
 
@@ -262,6 +266,7 @@ describe('the full-session head counters', () => {
       userMessage(3, [{ type: 'text', text: 'run' }], { kind: 'skill-invocation', name: 'alpha' }),
     ], { maxEvents: 1 })
     assert.equal(buildTimelineHead(drive.state).counts?.skills, 2)
+    assert.deepEqual(buildTimelineHead(drive.state).skillNames, ['alpha', 'beta'])
     const many: TimelineEvent[] = []
     for (let i = 0; i < 501; i++) {
       many.push(userMessage(i + 1, [{ type: 'text', text: 'run' }], { kind: 'skill-invocation', name: `skill-${i}` }))
@@ -321,7 +326,7 @@ describe('the full-session head counters', () => {
       assistantMessage(2, { turn: 1, step: 1 }),
       compaction(3, 'prune', { shadowedTokenCount: 1 }),
     ])
-    const legacy = structuredClone(drive.state) as TimelineState
+    const legacy = structuredClone(drive.state)
     delete legacy.totals
     assert.deepEqual(buildTimelineHead(legacy).counts, buildTimelineHead(drive.state).counts)
   })
@@ -343,11 +348,12 @@ describe('the full-session head counters', () => {
     ] as TimelineState['events']
     delete state.totals
     assert.deepEqual(buildTimelineHead(state).counts, { turns: 2, steps: 3, events: 6, injects: 2, compactions: 1, prunes: 1, modelSwitches: 1, skills: 1 })
+    assert.deepEqual(buildTimelineHead(state).skillNames, ['tdd'])
   })
 
   test('a counter-less state continuing forward restarts its counters at its own cut', () => {
     const def = timelineDef()
-    const legacy = structuredClone(createTimelineState()) as TimelineState
+    const legacy = structuredClone(createTimelineState())
     delete legacy.totals
     let state = def.apply(legacy, userMessage(1, [{ type: 'text', text: 'run' }], { kind: 'skill-invocation', name: 'tdd' }))
     state = def.apply(state, assistantMessage(2, { turn: 1, step: 1 }))
@@ -371,7 +377,7 @@ describe('the full-session head counters', () => {
     ])
     const parsed = drive.def.stateSchema.parse(structuredClone(drive.state))
     assert.deepEqual(parsed, structuredClone(drive.state))
-    assert.equal((parsed as TimelineState).totals?.turns, 1)
+    assert.equal((parsed).totals?.turns, 1)
   })
 })
 })
@@ -428,11 +434,7 @@ describe('spans — the step flush', () => {
       }),
       stepEnd(3, { time: 1_000 }),
     ])
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 110 },
-      { kind: 'reasoning', start: 110, end: 900 },
-      { kind: 'other', start: 900, end: 1_000 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 110 }, { kind: 'reasoning', start: 110, end: 900 }, { kind: 'other', start: 900, end: 1_000 }])
     assert.deepEqual([state.timing?.ttftMs, state.timing?.genMs, state.timing?.reasoningMs], [110, 790, 790])
   })
 
@@ -451,24 +453,11 @@ describe('spans — the step flush', () => {
       toolResult(4, { callId: 'c1', content: text('ok'), time: 1_095 }),
       stepEnd(5, { time: 1_095 }),
     ])
-    assert.deepEqual(
-      [state.timing?.ttftMs, state.timing?.genMs, state.timing?.reasoningMs, state.timing?.toolArgMs],
-      [952, 111, undefined, 111],
-      'the marker lead stays in the wait; the surviving block splits the generation window',
-    )
+    assert.deepEqual([state.timing?.ttftMs, state.timing?.genMs, state.timing?.reasoningMs, state.timing?.toolArgMs], [952, 111, undefined, 111], 'the marker lead stays in the wait; the surviving block splits the generation window')
     assert.equal(state.timing?.reasoningBlocks, undefined, 'the redacted block left the split with its span')
     assert.equal(state.timing?.toolArgBlocks, 1)
-    assert.equal(
-      (state.timing?.reasoningMs ?? 0) + (state.timing?.textMs ?? 0) + (state.timing?.toolArgMs ?? 0),
-      state.timing?.genMs,
-      'the decode buckets partition the generation window exactly — no double count',
-    )
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 952 },
-      { kind: 'toolarg', start: 952, end: 1_063 },
-      { kind: 'other', start: 1_063, end: 1_064 },
-      { kind: 'tools', start: 1_064, end: 1_095 },
-    ])
+    assert.equal((state.timing?.reasoningMs ?? 0) + (state.timing?.textMs ?? 0) + (state.timing?.toolArgMs ?? 0), state.timing?.genMs, 'the decode buckets partition the generation window exactly — no double count')
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 952 }, { kind: 'toolarg', start: 952, end: 1_063 }, { kind: 'other', start: 1_063, end: 1_064 }, { kind: 'tools', start: 1_064, end: 1_095 }])
   })
 
   test('a backwards marker cannot make the decode buckets overlap the generation window', () => {
@@ -486,15 +475,8 @@ describe('spans — the step flush', () => {
       }),
       stepEnd(3, { time: 3_000 }),
     ])
-    assert.deepEqual(
-      [state.timing?.ttftMs, state.timing?.genMs, state.timing?.reasoningMs, state.timing?.textMs, state.timing?.toolArgMs],
-      [1_100, 1_900, 900, 1_000, undefined],
-    )
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 1_100 },
-      { kind: 'reasoning', start: 1_100, end: 2_000 },
-      { kind: 'text', start: 2_000, end: 3_000 },
-    ])
+    assert.deepEqual([state.timing?.ttftMs, state.timing?.genMs, state.timing?.reasoningMs, state.timing?.textMs, state.timing?.toolArgMs], [1_100, 1_900, 900, 1_000, undefined])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 1_100 }, { kind: 'reasoning', start: 1_100, end: 2_000 }, { kind: 'text', start: 2_000, end: 3_000 }])
   })
 
   test('blocks stamped wholly past the message instant drop out of the tile', () => {
@@ -510,25 +492,16 @@ describe('spans — the step flush', () => {
       }),
       stepEnd(3, { time: 600 }),
     ])
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 100 },
-      { kind: 'other', start: 100, end: 600 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 100 }, { kind: 'other', start: 100, end: 600 }])
   })
 
   test('without model slices the generation window falls to the residue fill', () => {
     const marked = driveTimeline([
       stepStart(1, { time: 0 }),
-      assistantMessage(2, {
-        time: 1_000,
-        stream: [chunkRec(100, { type: 'text-delta', text: 'x' })],
-      }),
+      assistantMessage(2, { time: 1_000, stream: [chunkRec(100, { type: 'text-delta', text: 'x' })] }),
       stepEnd(3, { time: 1_400 }),
     ]).state
-    assert.deepEqual(marked.spans, [
-      { kind: 'ttft', start: 0, end: 100 },
-      { kind: 'other', start: 100, end: 1_400 },
-    ])
+    assert.deepEqual(marked.spans, [{ kind: 'ttft', start: 0, end: 100 }, { kind: 'other', start: 100, end: 1_400 }])
     const unstamped = driveTimeline([
       stepStart(1, { time: 0 }),
       assistantMessage(2, { time: 1_000 }),
@@ -544,12 +517,7 @@ describe('spans — the step flush', () => {
       stepEnd(seq + 2, { time: start + 1_400 }),
     ]
     const { state } = driveTimeline([...step(1, 0), ...step(4, 10_000)])
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 0, end: 100 },
-      { kind: 'other', start: 100, end: 1_400 },
-      { kind: 'ttft', start: 10_000, end: 10_100 },
-      { kind: 'other', start: 10_100, end: 11_400 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 0, end: 100 }, { kind: 'other', start: 100, end: 1_400 }, { kind: 'ttft', start: 10_000, end: 10_100 }, { kind: 'other', start: 10_100, end: 11_400 }])
   })
 
   test('parallel tool runs paint their UNION, never double wall time — same-instant and shadowed windows included', () => {
@@ -564,12 +532,7 @@ describe('spans — the step flush', () => {
       toolResult(8, { callId: 'c3', content: text('ok'), time: 3_500 }),
       stepEnd(9, { time: 4_000 }),
     ])
-    assert.deepEqual(state.spans, [
-      { kind: 'other', start: 0, end: 2_000 },
-      { kind: 'tools', start: 2_000, end: 3_000 },
-      { kind: 'tools', start: 3_000, end: 3_500 },
-      { kind: 'other', start: 3_500, end: 4_000 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'other', start: 0, end: 2_000 }, { kind: 'tools', start: 2_000, end: 3_000 }, { kind: 'tools', start: 3_000, end: 3_500 }, { kind: 'other', start: 3_500, end: 4_000 }])
     assert.equal(state.timing?.toolsMs, 1_000 + 1_000 + 1_500)
     assert.equal(state.timing?.toolBusyMs, 1_500, 'the busy union, never the per-call sum')
     assert.equal(state.timing?.toolCalls, 3)
@@ -582,10 +545,7 @@ describe('spans — the step flush', () => {
       toolResult(3, { callId: 'c1', content: text('ok'), time: 5_000 }),
       stepEnd(4, { time: 4_000 }),
     ])
-    assert.deepEqual(past.state.spans, [
-      { kind: 'other', start: 0, end: 3_000 },
-      { kind: 'tools', start: 3_000, end: 4_000 },
-    ])
+    assert.deepEqual(past.state.spans, [{ kind: 'other', start: 0, end: 3_000 }, { kind: 'tools', start: 3_000, end: 4_000 }])
     assert.equal(past.state.timing?.toolBusyMs, 1_000, 'clip the busy union into the step window')
     assert.equal(past.state.timing?.toolsMs, 2_000, 'the per-call sum still prices the whole run')
     const before = driveTimeline([
@@ -624,10 +584,7 @@ describe('spans — the step flush', () => {
       assistantMessage(4, { time: 11_000, stream: [chunkRec(10_100, { type: 'text-delta', text: 'y' })] }),
       stepEnd(5, { time: 11_400 }),
     ])
-    assert.deepEqual(state.spans, [
-      { kind: 'ttft', start: 10_000, end: 10_100 },
-      { kind: 'other', start: 10_100, end: 11_400 },
-    ])
+    assert.deepEqual(state.spans, [{ kind: 'ttft', start: 10_000, end: 10_100 }, { kind: 'other', start: 10_100, end: 11_400 }])
   })
 })
 
@@ -709,9 +666,9 @@ describe('system/message — the system prompt as a surface node', () => {
     ])
     const price = estimateSystemContent(text(prompt))
     assert.equal(state.systemTokens, price)
-    assert.deepEqual(state.systems, [{ seq: 2, time: 2000, tokens: price }])
+    assert.deepEqual(state.systems, [{ seq: 2, time: 2000, tokens: price, position: 2 }])
     assert.equal(requestsOf(state)[0].system, price, 'the request record snapshots the prompt in force')
-    assert.deepEqual(view.systems, [{ seq: 2, time: 2000, tokens: price }], 'the wire carries the live prompt nodes')
+    assert.deepEqual(view.systems, [{ seq: 2, time: 2000, tokens: price, position: 2 }], 'the wire carries the live prompt nodes')
     assert.equal(view.current.total, price + state.sums.user + state.sums.assistant, 'the prompt joins the composition total')
     const headerOnly = driveTimeline([
       { type: 'system/message', seq: 1, time: 1000, data: { message: { content: text(prompt) } }, surfaceOp: 'append' },
@@ -747,13 +704,13 @@ describe('system/message — the system prompt as a surface node', () => {
       { type: 'system/message', seq: 1, time: 1000, data: { message: { content: text(first) } }, surfaceOp: 'append' },
       { type: 'system/message', seq: 2, time: 2000, data: { message: { content: text(second) } }, surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 } },
     ])
-    assert.deepEqual(existing.state.systems, [{ seq: 2, time: 2000, tokens: estimateSystemContent(text(second)) }])
+    assert.deepEqual(existing.state.systems, [{ seq: 2, time: 2000, tokens: estimateSystemContent(text(second)), position: 1 }])
     assert.equal(existing.state.systemTokens, estimateSystemContent(text(second)))
     assert.deepEqual(existing.view.systems, existing.state.systems)
     const fresh = driveTimeline([
       { type: 'system/message', seq: 4, time: 4000, data: { message: { content: text('q') } }, surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 } },
     ])
-    assert.deepEqual(fresh.state.systems, [{ seq: 4, time: 4000, tokens: estimateSystemContent(text('q')) }])
+    assert.deepEqual(fresh.state.systems, [{ seq: 4, time: 4000, tokens: estimateSystemContent(text('q')), position: 1 }])
     assert.equal(fresh.state.systemTokens, estimateSystemContent(text('q')))
   })
 
@@ -768,19 +725,15 @@ describe('system/message — the system prompt as a surface node', () => {
     assert.deepEqual(claimed.surface.map(n => n.seq), [9], 'the claimed nodes left the surface, the later one stayed')
     assert.equal(claimed.sums.user, claimed.surface.reduce((sum, n) => sum + n.tokens, 0))
     assert.deepEqual(claimed.archived.map(n => [n.seq, n.gone]), [[1, 10], [3, 10]])
-    assert.deepEqual(claimed.systems, [{ seq: 10, time: 3000, tokens: estimateSystemContent(text('q')) }])
+    assert.deepEqual(claimed.systems, [{ seq: 10, time: 3000, tokens: estimateSystemContent(text('q')), position: 1 }])
     const outside = driveTimeline([
       { type: 'system/message', seq: 1, time: 1000, data: { message: { content: text('earlier') } }, surfaceOp: 'append' },
       { type: 'system/message', seq: 2, time: 2000, data: { message: { content: text('p') } }, surfaceOp: 'append' },
       { type: 'system/message', seq: 5, time: 5000, data: { message: { content: text('later prompt') } }, surfaceOp: 'append' },
       { type: 'system/message', seq: 8, time: 8000, data: { message: { content: text('q') } }, surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 } },
     ]).state
-    assert.deepEqual(outside.systems?.map(n => n.seq), [1, 5, 8], 'only the claimed node left the list')
-    assert.equal(
-      outside.systemTokens,
-      estimateSystemContent(text('earlier')) + estimateSystemContent(text('later prompt')) + estimateSystemContent(text('q')),
-      'every surviving node prices into the sum',
-    )
+    assert.deepEqual(outside.systems?.map(n => n.seq), [1, 8, 5], 'only the claimed node left the list, ordered by inherited surface position')
+    assert.equal(outside.systemTokens, estimateSystemContent(text('earlier')) + estimateSystemContent(text('later prompt')) + estimateSystemContent(text('q')), 'every surviving node prices into the sum')
   })
 
   test('a compaction that shadows a system node drops its price with the claim', () => {
@@ -810,12 +763,11 @@ describe('system/message — the system prompt as a surface node', () => {
   test('every surviving node prices into systemTokens', () => {
     const events: TimelineEvent[] = []
     for (let i = 1; i <= 12; i++) {
-      events.push({ type: 'system/message', seq: i, time: i * 1000, data: { message: { content: text('p' + String(i)) } }, surfaceOp: 'append' })
+      events.push({ type: 'system/message', seq: i, time: i * 1000, data: { message: { content: text(`p${String(i)}`) } }, surfaceOp: 'append' })
     }
     const { state } = driveTimeline(events)
-    assert.equal(state.systems?.length, 12)
     assert.deepEqual(state.systems?.map(n => n.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
-    const expected = events.reduce((sum, _, index) => sum + estimateSystemContent(text('p' + String(index + 1))), 0)
+    const expected = events.reduce((sum, _, index) => sum + estimateSystemContent(text(`p${String(index + 1)}`)), 0)
     assert.equal(state.systemTokens, expected)
   })
 })

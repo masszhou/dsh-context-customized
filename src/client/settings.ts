@@ -1,4 +1,4 @@
-import type { DefaultDeltaBase, DefaultFileSort, DefaultGranularity, DefaultOverviewRange, DefaultPlacement, DefaultToolSort, DefaultTimelineMode, FleetTab, InsightsEntry, OverviewAutoSteps, SettingsField } from '../shared/types'
+import type { DefaultDeltaBase, DefaultFileSort, DefaultGranularity, DefaultOverviewRange, DefaultPlacement, DefaultTimelineMetric, DefaultToolSort, DefaultTimelineMode, FleetTab, InsightsEntry, OverviewAutoSteps, SessionPanelCard, SettingsField } from '../shared/types'
 
 export type { DefaultDeltaBase, DefaultFileSort, DefaultToolSort, SettingsField } from '../shared/types'
 
@@ -22,6 +22,7 @@ export interface SettingsState {
   placement: DefaultPlacement
   granularity: DefaultGranularity
   mode: DefaultTimelineMode
+  metric: DefaultTimelineMetric
   deltaBase: DefaultDeltaBase
   toolSort: DefaultToolSort
   fileSort: DefaultFileSort
@@ -29,6 +30,7 @@ export interface SettingsState {
   overviewAutoSteps: OverviewAutoSteps
   overviewRange: DefaultOverviewRange
   fleetTab: FleetTab
+  sessionPanelCard: SessionPanelCard
   promptPrefix: string
   promptSuffix: string
   writable: boolean
@@ -39,6 +41,7 @@ export interface ContextSettings {
   defaultPlacement(): DefaultPlacement
   defaultGranularity(): DefaultGranularity
   defaultTimelineMode(): DefaultTimelineMode
+  defaultTimelineMetric(): DefaultTimelineMetric
   defaultDeltaBase(): DefaultDeltaBase
   defaultToolSort(): DefaultToolSort
   defaultFileSort(): DefaultFileSort
@@ -46,6 +49,7 @@ export interface ContextSettings {
   overviewAutoSteps(): OverviewAutoSteps
   defaultOverviewRange(): DefaultOverviewRange
   fleetTab(): FleetTab
+  sessionPanelCard(): SessionPanelCard
   attach(scope: SettingsScopeLike): () => void
   set(field: SettingsField, value: string): void
 }
@@ -54,6 +58,7 @@ type Prefs = {
   placement?: DefaultPlacement
   granularity?: DefaultGranularity
   mode?: DefaultTimelineMode
+  metric?: DefaultTimelineMetric
   deltaBase?: DefaultDeltaBase
   toolSort?: DefaultToolSort
   fileSort?: DefaultFileSort
@@ -61,9 +66,12 @@ type Prefs = {
   overviewAutoSteps?: OverviewAutoSteps
   overviewRange?: DefaultOverviewRange
   fleetTab?: FleetTab
+  sessionPanelCard?: SessionPanelCard
   promptPrefix?: string
   promptSuffix?: string
 }
+
+type GatePrefs = Pick<Prefs, 'placement' | 'insightsEntry' | 'fleetTab' | 'sessionPanelCard'>
 
 function prefsOf(value: unknown): Prefs {
   if (value === null || typeof value !== 'object') return {}
@@ -72,6 +80,7 @@ function prefsOf(value: unknown): Prefs {
     ...(v.defaultPlacement === 'all' || v.defaultPlacement === 'tab' || v.defaultPlacement === 'sidebar' || v.defaultPlacement === 'hide' ? { placement: v.defaultPlacement } : {}),
     ...(v.defaultGranularity === 'step' || v.defaultGranularity === 'turn' ? { granularity: v.defaultGranularity } : {}),
     ...(v.defaultTimelineMode === 'total' || v.defaultTimelineMode === 'delta' ? { mode: v.defaultTimelineMode } : {}),
+    ...(v.defaultTimelineMetric === 'duration' || v.defaultTimelineMetric === 'tps' || v.defaultTimelineMetric === 'cache' || v.defaultTimelineMetric === 'none' ? { metric: v.defaultTimelineMetric } : {}),
     ...(v.defaultDeltaBase === 'step' || v.defaultDeltaBase === 'turn' ? { deltaBase: v.defaultDeltaBase } : {}),
     ...(v.defaultToolSort === 'size' || v.defaultToolSort === 'count' || v.defaultToolSort === 'name' ? { toolSort: v.defaultToolSort } : {}),
     ...(v.defaultFileSort === 'count' || v.defaultFileSort === 'lines' || v.defaultFileSort === 'latest' || v.defaultFileSort === 'path' || v.defaultFileSort === 'name' ? { fileSort: v.defaultFileSort } : {}),
@@ -79,13 +88,14 @@ function prefsOf(value: unknown): Prefs {
     ...(v.overviewAutoSteps === '100' || v.overviewAutoSteps === '200' || v.overviewAutoSteps === '300' || v.overviewAutoSteps === 'off' ? { overviewAutoSteps: v.overviewAutoSteps } : {}),
     ...(v.defaultOverviewRange === 'today' || v.defaultOverviewRange === '7d' || v.defaultOverviewRange === '30d' ? { overviewRange: v.defaultOverviewRange } : {}),
     ...(v.fleetTab === 'show' || v.fleetTab === 'hide' ? { fleetTab: v.fleetTab } : {}),
+    ...(v.sessionPanelCard === 'show' || v.sessionPanelCard === 'hide' ? { sessionPanelCard: v.sessionPanelCard } : {}),
     ...(typeof v.promptPrefix === 'string' ? { promptPrefix: v.promptPrefix } : {}),
     ...(typeof v.promptSuffix === 'string' ? { promptSuffix: v.promptSuffix } : {}),
   }
 }
 
 export function createContextSettings(): ContextSettings {
-  let state: SettingsState = { status: 'loading', placement: 'all', granularity: 'step', mode: 'total', deltaBase: 'step', toolSort: 'count', fileSort: 'lines', insightsEntry: 'show', overviewAutoSteps: '100', overviewRange: '30d', fleetTab: 'show', promptPrefix: '', promptSuffix: '', writable: false }
+  let state: SettingsState = { status: 'loading', placement: 'all', granularity: 'step', mode: 'total', metric: 'duration', deltaBase: 'step', toolSort: 'count', fileSort: 'lines', insightsEntry: 'show', overviewAutoSteps: '100', overviewRange: '30d', fleetTab: 'show', sessionPanelCard: 'show', promptPrefix: '', promptSuffix: '', writable: false }
   let scope: SettingsScopeLike | undefined
   const listeners = new Set<() => void>()
   const unchanged = (a: SettingsState, b: SettingsState): boolean =>
@@ -95,7 +105,7 @@ export function createContextSettings(): ContextSettings {
     state = next
     for (const listener of listeners) listener()
   }
-  const sync = (bound: SettingsScopeLike): { placement?: DefaultPlacement; insightsEntry?: InsightsEntry; fleetTab?: FleetTab } => {
+  const sync = (bound: SettingsScopeLike): GatePrefs => {
     const snap = bound.getSnapshot()
     let prefs: Prefs = {}
     let raw: Record<string, unknown> | undefined
@@ -108,6 +118,7 @@ export function createContextSettings(): ContextSettings {
       placement: prefs.placement ?? (raw?.defaultPlacement === undefined ? state.placement : 'all'),
       granularity: prefs.granularity ?? state.granularity,
       mode: prefs.mode ?? state.mode,
+      metric: prefs.metric ?? state.metric,
       deltaBase: prefs.deltaBase ?? state.deltaBase,
       toolSort: prefs.toolSort ?? state.toolSort,
       fileSort: prefs.fileSort ?? state.fileSort,
@@ -115,11 +126,17 @@ export function createContextSettings(): ContextSettings {
       overviewAutoSteps: prefs.overviewAutoSteps ?? (raw?.overviewAutoSteps === undefined ? state.overviewAutoSteps : '100'),
       overviewRange: prefs.overviewRange ?? (raw?.defaultOverviewRange === undefined ? state.overviewRange : '30d'),
       fleetTab: prefs.fleetTab ?? (raw?.fleetTab === undefined ? state.fleetTab : 'show'),
+      sessionPanelCard: prefs.sessionPanelCard ?? (raw?.sessionPanelCard === undefined ? state.sessionPanelCard : 'show'),
       promptPrefix: prefs.promptPrefix ?? (raw?.promptPrefix === undefined ? state.promptPrefix : ''),
       promptSuffix: prefs.promptSuffix ?? (raw?.promptSuffix === undefined ? state.promptSuffix : ''),
       writable: snap.writable,
     })
-    return { placement: prefs.placement, insightsEntry: prefs.insightsEntry, fleetTab: prefs.fleetTab }
+    return {
+      placement: prefs.placement,
+      insightsEntry: prefs.insightsEntry,
+      fleetTab: prefs.fleetTab,
+      sessionPanelCard: prefs.sessionPanelCard,
+    }
   }
   return {
     store: {
@@ -132,6 +149,7 @@ export function createContextSettings(): ContextSettings {
     defaultPlacement: () => state.placement,
     defaultGranularity: () => state.granularity,
     defaultTimelineMode: () => state.mode,
+    defaultTimelineMetric: () => state.metric,
     defaultDeltaBase: () => state.deltaBase,
     defaultToolSort: () => state.toolSort,
     defaultFileSort: () => state.fileSort,
@@ -139,6 +157,7 @@ export function createContextSettings(): ContextSettings {
     overviewAutoSteps: () => state.overviewAutoSteps,
     defaultOverviewRange: () => state.overviewRange,
     fleetTab: () => state.fleetTab,
+    sessionPanelCard: () => state.sessionPanelCard,
     attach(bound) {
       scope = bound
       sync(bound)
@@ -158,6 +177,7 @@ export function createContextSettings(): ContextSettings {
         if (field === 'defaultPlacement' && truth.placement === undefined) refused.placement = 'all'
         else if (field === 'insightsEntry' && truth.insightsEntry === undefined) refused.insightsEntry = 'show'
         else if (field === 'fleetTab' && truth.fleetTab === undefined) refused.fleetTab = 'show'
+        else if (field === 'sessionPanelCard' && truth.sessionPanelCard === undefined) refused.sessionPanelCard = 'show'
         if (Object.keys(refused).length > 0) publish({ ...state, ...refused })
       })
     },

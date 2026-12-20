@@ -7,11 +7,13 @@ import type {
   ContextActivity,
   SessionCostUsage,
   Snapshot,
+  TimingDay,
   TimingTotals,
+  TokenPartTotals,
 } from '../shared/types'
 import type { CachedSnapshotFace, SnapshotProjectionsFace } from './faces'
 import { asRecord } from './record'
-import { activityOf, currentOf, numOf, optionalNumOf, timingOf } from './overviewDecode'
+import { activityOf, currentOf, numOf, optionalNumOf, timingDaysOf, timingOf, tokenDaysOf } from './overviewDecode'
 import { contextActivitySchema } from './activity'
 import { contextTimelineSchema } from './timeline'
 
@@ -34,6 +36,8 @@ export interface HostTimeline {
   turns: number
   steps?: number
   timing?: TimingTotals
+  timingDays?: Record<string, TimingDay>
+  tokenDays?: Record<string, TokenPartTotals>
   lastUser?: string
   generatedReasoning?: number
   generatedAnswerTokens?: number
@@ -188,8 +192,8 @@ export function signaturesOf(
   coldSignatureOf: (entry: ScanEntry) => string,
 ): string {
   for (const entry of entries) {
-    entry.signature = `${entry.id}\u0000${entry.facts.createdAt}\u0000${entry.facts.origin ?? ''}\u0000`
-      + (entry.live ? `L${sessionSeqOf(entry.session)}` : coldSignatureOf(entry))
+    entry.signature = `${entry.id}\u0000${entry.facts.createdAt}\u0000${entry.facts.origin ?? ''}\u0000${
+      entry.live ? `L${sessionSeqOf(entry.session)}` : coldSignatureOf(entry)}`
   }
   return revisionOf(entries.map(entry => entry.signature))
 }
@@ -250,11 +254,7 @@ function timelineOf(value: unknown): HostTimeline | null {
   if (data === null) return null
   const current = currentOf(data.current)
   const counts = asRecord(data.counts)
-  const timeline: HostTimeline = {
-    current,
-    total: current?.total ?? 0,
-    turns: counts === null ? 0 : numOf(counts.turns),
-  }
+  const timeline: HostTimeline = { current, total: current?.total ?? 0, turns: counts === null ? 0 : numOf(counts.turns) }
   const steps = counts === null ? undefined : optionalNumOf(counts.steps)
   if (steps !== undefined) timeline.steps = steps
   const contextWindow = optionalNumOf(data.contextWindow)
@@ -265,6 +265,10 @@ function timelineOf(value: unknown): HostTimeline | null {
   if (typeof data.lastUser === 'string' && data.lastUser !== '') timeline.lastUser = data.lastUser
   const timing = timingOf(data.timing)
   if (timing !== undefined) timeline.timing = timing
+  const timingDays = timingDaysOf(data.timingDays)
+  if (timingDays !== undefined) timeline.timingDays = timingDays
+  const tokenDays = tokenDaysOf(data.tokenDays)
+  if (tokenDays !== undefined) timeline.tokenDays = tokenDays
   const reasoning = optionalNumOf(data.generatedReasoning)
   const answers = optionalNumOf(data.generatedAnswerTokens)
   const calls = optionalNumOf(data.generatedCallTokens)
@@ -285,20 +289,19 @@ function titleOf(value: unknown, cwd: string | undefined, id: string): string {
 
 function sessionOf(
   entry: ScanEntry,
-  cache: CachedSnapshotFace,
+  cache: CachedSnapshotFace | undefined,
   projections: SnapshotProjectionsFace,
 ): { session: HostSession; cacheable: boolean } {
-  let values: Record<string, unknown> | null = null
+  let values: Record<string, unknown> | null
   let block: { values?: unknown; asOfSeq?: unknown } | undefined
-  let cacheable = true
+  let cacheable: boolean
   try {
     block = entry.live
       ? projections.snapshot(entry.session, OVERVIEW_KEYS)
-      : cache.cachedSnapshot(entry.header, OVERVIEW_KEYS)
+      : cache === undefined ? undefined : cache.cachedSnapshot(entry.header, OVERVIEW_KEYS)
     const served = asRecord(block?.values)
     values = served ?? {}
-    cacheable = served !== null
-      && served.contextTimeline !== undefined
+    cacheable = served?.contextTimeline !== undefined
       && served.contextActivity !== undefined
   } catch {
     values = null
@@ -347,18 +350,12 @@ function materializationOf(
   const parsedTimeline = contextTimelineSchema.safeParse(withoutCostRead)
   const parsedActivity = contextActivitySchema.safeParse(activity)
   if (!parsedTimeline.success || !parsedActivity.success) return undefined
-  const clean: Record<string, unknown> = {
-    contextTimeline: parsedTimeline.data,
-    contextActivity: parsedActivity.data,
-  }
+  const clean: Record<string, unknown> = { contextTimeline: parsedTimeline.data, contextActivity: parsedActivity.data }
   if (typeof values.title === 'string' && values.title !== '') clean.title = values.title
   const metadata = asRecord(values.sessionListMetadata)
   if (metadata !== null) {
     const lastPromptAt = optionalNumOf(metadata.lastPromptAt)
-    clean.sessionListMetadata = {
-      blank: metadata.blank === true,
-      ...(lastPromptAt === undefined ? {} : { lastPromptAt }),
-    }
+    clean.sessionListMetadata = { blank: metadata.blank === true, ...(lastPromptAt === undefined ? {} : { lastPromptAt }) }
   }
   if (typeof asOfSeq !== 'number' || !Number.isSafeInteger(asOfSeq)) return undefined
   return { asOfSeq, facts, signature, values: clean }
@@ -389,6 +386,8 @@ export function hostSessionFromMaterialization(materialization: SessionMateriali
   const current = asRecord(value.current) as Snapshot['current']
   const counts = asRecord(value.counts)
   const timing = asRecord(value.timing) as TimingTotals | null
+  const timingDays = timingDaysOf(value.timingDays)
+  const tokenDays = tokenDaysOf(value.tokenDays)
   const timeline: HostTimeline = {
     current,
     total: current.total,
@@ -399,6 +398,8 @@ export function hostSessionFromMaterialization(materialization: SessionMateriali
     ...(typeof value.model === 'string' && value.model !== '' ? { model: value.model } : {}),
     ...(typeof value.lastUser === 'string' && value.lastUser !== '' ? { lastUser: value.lastUser } : {}),
     ...(timing === null ? {} : { timing }),
+    ...(timingDays === undefined ? {} : { timingDays }),
+    ...(tokenDays === undefined ? {} : { tokenDays }),
     ...(value.generatedReasoning === undefined ? {} : { generatedReasoning: numOf(value.generatedReasoning) }),
     ...(value.generatedAnswerTokens === undefined ? {} : { generatedAnswerTokens: numOf(value.generatedAnswerTokens) }),
     ...(value.generatedCallTokens === undefined ? {} : { generatedCallTokens: numOf(value.generatedCallTokens) }),
@@ -607,7 +608,7 @@ export async function buildRows(
   sessions: Map<string, HostSession>,
   scan: CorpusScan | { entries: readonly ScanEntry[] },
   workspace: WorkspaceState,
-  cache: CachedSnapshotFace,
+  cache: CachedSnapshotFace | undefined,
   projections: SnapshotProjectionsFace,
   ctx: Context,
   options: BuildRowsOptions = {},
@@ -637,4 +638,3 @@ export async function buildRows(
   const rows = rowsOf([...current.values()], workspace, ctx)
   return { rows, reusableSessions: reusable, rebuilt, rebuiltIds, incomplete }
 }
-

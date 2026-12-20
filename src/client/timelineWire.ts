@@ -1,25 +1,31 @@
-import type {
-  ContextTimeline,
-  ContextTimelineDetail,
-  HeaderRecord,
-  HeaderTool,
-  HistoryPage,
-  HistoryPart,
-  HistoryRow,
-  RequestRecord,
-  SurfaceNode,
-  SurfaceNodeWindow,
-  SystemPromptNode,
+import {
+  HISTORY_PARTS,
+  type ContextTimeline,
+  type ContextTimelineDetail,
+  type HeaderRecord,
+  type HeaderTool,
+  type HistoryPage,
+  type HistoryPart,
+  type HistoryRow,
+  type RecentFacts,
+  type RequestRecord,
+  type SurfaceNode,
+  type SurfaceNodeWindow,
+  type SystemPromptNode,
 } from '../shared/types'
-import { HISTORY_PARTS } from '../shared/types'
 import { CATS } from '../shared/categories'
 import type { ContextDelta } from '../shared/delta'
 import type { IncrementCat } from '../shared/increment'
 import { asRecord, collectionsOf, timelineOf } from './services'
+import { systemsOf } from './wire'
+import type { BriefNodeFacts, BriefRowFacts } from '../shared/brief'
 
 export interface FactParts {
   head?: ContextTimeline
+  systemArchive?: SystemPromptNode[]
   series?: RequestRecord[]
+  recent?: RecentFacts
+  brief?: BriefRowFacts[]
   requests?: RequestRecord[]
   nodes?: SurfaceNodeWindow
   events?: ContextTimeline['events']
@@ -39,6 +45,10 @@ export interface FactsRead {
 export interface HistoryCursor {
   beforeSeq?: number
   beforeIndex?: number
+}
+
+function systemsArrayOf(value: unknown): SystemPromptNode[] | undefined {
+  return Array.isArray(value) ? systemsOf(value) : undefined
 }
 
 export type HistoryFetcher = (
@@ -73,6 +83,46 @@ function nodesPartOf(value: unknown): SurfaceNodeWindow | undefined {
   }
 }
 
+function briefNodeFactsOf(value: unknown): BriefNodeFacts | undefined {
+  const data = asRecord(value)
+  if (data === null) return undefined
+  const seq = numOf(data.seq)
+  const cat = typeof data.cat === 'string' ? data.cat as BriefNodeFacts['cat'] : undefined
+  if (seq === undefined || cat === undefined) return undefined
+  return {
+    seq,
+    cat,
+    ...(typeof data.tag === 'string' && data.tag !== '' ? { tag: data.tag } : {}),
+    ...(typeof data.text === 'string' && data.text !== '' ? { text: data.text } : {}),
+    ...(typeof data.form === 'string' ? { form: data.form } : {}),
+    ...(data.err === true ? { err: true } : {}),
+  }
+}
+
+function briefRowsOf(value: unknown): BriefRowFacts[] | undefined {
+  const rows = rowsOf(value)
+  if (rows === undefined) return undefined
+  const out: BriefRowFacts[] = []
+  for (const row of rows) {
+    const seq = numOf(row.seq)
+    if (seq === undefined) continue
+    const opener = briefNodeFactsOf(row.opener)
+    const response = briefNodeFactsOf(row.response)
+    const inputs = (rowsOf(row.inputs) ?? [])
+      .map(briefNodeFactsOf)
+      .filter((node): node is BriefNodeFacts => node !== undefined)
+    const hiddenInputs = numOf(row.hiddenInputs)
+    out.push({
+      seq,
+      ...(opener === undefined ? {} : { opener }),
+      inputs,
+      ...(hiddenInputs === undefined ? {} : { hiddenInputs }),
+      ...(response === undefined ? {} : { response }),
+    })
+  }
+  return out
+}
+
 export function factsOf(value: unknown): FactsRead | null {
   const data = asRecord(value)
   if (data === null) return null
@@ -81,7 +131,11 @@ export function factsOf(value: unknown): FactsRead | null {
   const parts = asRecord(data.parts)
   if (parts === null) return null
   const head = parts.head === undefined ? undefined : timelineOf(parts.head)
+  const systemArchive = systemsArrayOf(parts.systemArchive)
   const series = rowsOf(parts.series) as RequestRecord[] | undefined
+  const recentBlock = asRecord(parts.recent)
+  const recentRows = recentBlock === null ? undefined : rowsOf(recentBlock.requests) as RequestRecord[] | undefined
+  const recentEvents = recentBlock === null ? undefined : rowsOf(recentBlock.events) as ContextTimeline['events'] | undefined
   const requests = rowsOf(parts.requests) as RequestRecord[] | undefined
   const events = rowsOf(parts.events) as ContextTimeline['events'] | undefined
   const spans = rowsOf(parts.spans) as NonNullable<ContextTimeline['spans']> | undefined
@@ -91,6 +145,7 @@ export function factsOf(value: unknown): FactsRead | null {
   const commandRows = commands === null ? undefined : rowsOf(commands.commands) as NonNullable<ContextTimeline['commands']> | undefined
   const stats = asRecord(commands?.commandStats)
   const nodes = nodesPartOf(parts.nodes)
+  const brief = briefRowsOf(parts.brief)
   const fileOpsFloor = files === null ? undefined : numOf(files.fileOpsFloor)
   const commandsFloor = commands === null ? undefined : numOf(commands.commandsFloor)
   const missing = Array.isArray(data.missing) ? data.missing.filter((entry): entry is string => typeof entry === 'string') : undefined
@@ -100,18 +155,18 @@ export function factsOf(value: unknown): FactsRead | null {
     ...(numOf(data.asOfSeq) === undefined ? {} : { asOfSeq: numOf(data.asOfSeq) }),
     parts: {
       ...(head === null || head === undefined ? {} : { head }),
+      ...(systemArchive === undefined ? {} : { systemArchive }),
       ...(series === undefined ? {} : { series }),
+      ...(recentRows === undefined || recentEvents === undefined
+        ? {}
+        : { recent: { requests: recentRows, events: recentEvents } }),
+      ...(brief === undefined ? {} : { brief }),
       ...(requests === undefined ? {} : { requests }),
       ...(nodes === undefined ? {} : { nodes }),
       ...(events === undefined ? {} : { events }),
       ...(fileOps === undefined
         ? {}
-        : {
-          files: {
-            fileOps,
-            ...(fileOpsFloor === undefined ? {} : { fileOpsFloor }),
-          },
-        }),
+        : { files: { fileOps, ...(fileOpsFloor === undefined ? {} : { fileOpsFloor }) } }),
       ...(commandRows === undefined
         ? {}
         : {
@@ -141,11 +196,7 @@ export function detailOf(value: unknown): ContextTimelineDetail | null {
   if (data === null) return null
   if (typeof data.rev !== 'number' || !Number.isFinite(data.rev) || data.rev < 0) return null
   const head = timelineOf(data.head)
-  return {
-    rev: data.rev,
-    ...(head !== null ? { head } : {}),
-    ...collectionsOf(data),
-  }
+  return { rev: data.rev, ...(head !== null ? { head } : {}), ...collectionsOf(data) }
 }
 
 const HISTORY_PART_SET = new Set<HistoryPart>(HISTORY_PARTS)
@@ -203,7 +254,10 @@ export function deltaOf(value: unknown): ContextDelta | null {
   const viewNodes = rowsOf(data.viewNodes) as SurfaceNode[] | undefined
   const viewHeader = nullableOf(data.viewHeader)
   const viewSystem = nullableOf(data.viewSystem)
+  const viewSystems = systemsArrayOf(data.viewSystems)
   const system = nullableOf(data.system)
+  const systems = systemsArrayOf(data.systems)
+  const removedSystems = systemsArrayOf(data.removedSystems)
   const tools = rowsOf(data.tools) as HeaderTool[] | undefined
   const header = nullableOf(data.header)
   const counts = countRecordOf(data.counts)
@@ -214,7 +268,8 @@ export function deltaOf(value: unknown): ContextDelta | null {
   const items = numOf(data.items)
   const total = numOf(data.total)
   if (added === undefined || viewNodes === undefined
-    || viewHeader === undefined || viewSystem === undefined || system === undefined
+    || viewHeader === undefined || viewSystem === undefined || viewSystems === undefined
+    || system === undefined || systems === undefined
     || tools === undefined || header === undefined
     || counts === null || tokens === null || removedCounts === null
     || tokenUp === null || tokenDown === null
@@ -224,7 +279,10 @@ export function deltaOf(value: unknown): ContextDelta | null {
     viewNodes,
     viewHeader: viewHeader as HeaderRecord | null,
     viewSystem: viewSystem as SystemPromptNode | null,
+    viewSystems,
     system: system as SystemPromptNode | null,
+    systems,
+    removedSystems: removedSystems ?? [],
     tools,
     header: header as HeaderRecord | null,
     counts,

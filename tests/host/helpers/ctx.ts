@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ColdReadGate } from '../../../src/host/coldRead'
 
@@ -40,7 +41,7 @@ interface ConnectionLike {
 
 const noop = (): void => {}
 
-export function connectionOf(register: (route: FakeRoute) => unknown = () => noop()): { fetch: { register: (route: FakeRoute) => unknown } } {
+export function connectionOf(register: (route: FakeRoute) => unknown = () => { noop() }): { fetch: { register: (route: FakeRoute) => unknown } } {
   return { fetch: { register } }
 }
 
@@ -74,13 +75,7 @@ export function fakeCtx(services: object, options: FakeCtxOptions = {}): FakeCtx
     }
   }
 
-  const logger: LoggerFace = {
-    error: noop,
-    warn: noop,
-    info: noop,
-    debug: noop,
-    ...options.logger,
-  }
+  const logger: LoggerFace = { error: noop, warn: noop, info: noop, debug: noop, ...options.logger }
   const ctx = {
     get: (name: string) => {
       const getter = options.serviceGetters?.[name]
@@ -96,7 +91,7 @@ export function fakeCtx(services: object, options: FakeCtxOptions = {}): FakeCtx
       for (const listener of listeners.get(event) ?? []) listener(...args)
     },
     logger,
-    sessionProjections: options.sessionProjections ?? { stateOf: () => undefined },
+    sessionProjections: options.sessionProjections ?? { stateOf: () => {} },
     effect(fn: () => unknown, _label?: string) {
       const dispose = fn()
       if (typeof dispose === 'function') disposers.push(dispose as () => void)
@@ -153,7 +148,7 @@ export function observationOf(events: readonly unknown[], over: Record<string, u
   }
 }
 
-export function postRequest(path: string, body?: unknown): Request {
+function postRequest(path: string, body?: unknown): Request {
   return new Request(`http://dsh.test${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -164,4 +159,35 @@ export function postRequest(path: string, body?: unknown): Request {
 export async function postJson(captured: { fetch?: RouteFetch }, path: string, body?: unknown): Promise<Record<string, unknown>> {
   const response = await captured.fetch!(postRequest(path, body))
   return await response.json() as Record<string, unknown>
+}
+
+interface ConnectionProbe {
+  ctx: Context
+  registerLookups: () => number
+  routes: Map<string, FakeRoute>
+  dispose: () => void
+}
+
+export function connectionProbe(services: object = {}): ConnectionProbe {
+  let lookups = 0
+  const fetch: { register?: unknown } = {}
+  Object.defineProperty(fetch, 'register', {
+    get: () => {
+      lookups++
+    },
+  })
+  const fake = fakeCtx({
+    sessionQuery: { listSessions: async () => [] },
+    sessions: { get: () => {} },
+    sessionProjectionCache: { cachedSnapshot: () => {} },
+    sessionProjections: { snapshot: () => {} },
+    ...services,
+    connection: { fetch },
+  }, { captureRoutes: false })
+  return { ctx: fake.ctx, registerLookups: () => lookups, routes: fake.routes, dispose: () => { fake.dispose() } }
+}
+
+export function assertNoRoute(probe: ConnectionProbe): void {
+  assert.equal(probe.routes.size, 0, 'no route registers without a connection registrar')
+  assert.equal(probe.registerLookups(), 1, 'the mount looked up the missing registrar and returned')
 }

@@ -19,18 +19,14 @@ function sessionOf(): HostSession {
       facts: { id: 'cold-a', createdAt: 1 },
       signature: '',
       values: {
-        contextTimeline: {
-          ok: true,
-          current: { system: 1, total: 2 },
-          counts: { turns: 3, steps: 1 },
-        },
+        contextTimeline: { ok: true, current: { system: 1, total: 2 }, counts: { turns: 3, steps: 1 } },
         contextActivity: { days: { '2026-11-01': { tokens: 5, requests: 1 } } },
       },
     },
   }
 }
 
-function boot(cache: OverviewCache, cost?: unknown): Map<string, RouteBox> {
+function boot(cache: OverviewCache, cost?: unknown, persistence?: unknown): Map<string, RouteBox> {
   const ctx = new Context()
   const routes = new Map<string, RouteBox>()
   ctx.provide('connection', {
@@ -44,9 +40,10 @@ function boot(cache: OverviewCache, cost?: unknown): Map<string, RouteBox> {
   ctx.provide('sessionQuery', {
     listSessions: async () => [{ header: { id: 'cold-a', version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false } }],
   })
-  ctx.provide('sessions', { get: () => undefined })
-  ctx.provide('sessionProjections', { snapshot: () => undefined })
+  ctx.provide('sessions', { get: () => {} })
+  ctx.provide('sessionProjections', { snapshot: () => {} })
   ctx.provide('sessionProjectionCache', { cachedSnapshot: () => { throw new Error('projection cache should not be read') } })
+  if (persistence !== undefined) ctx.provide('sessionPersistence', persistence as never)
   watchSnapshotRoute(ctx, undefined, cache, cost as never)
   return routes
 }
@@ -111,4 +108,16 @@ test('a price-book change invalidates a held materialized snapshot revision', as
   delete (cost as { version?: () => number }).version
   const withoutPriceVersion = await call(routes, next.revision)
   assert.equal(withoutPriceVersion.unchanged, undefined)
+})
+
+test('a materialized cache receives sessionPersistence.stat for revision validation', async () => {
+  const cache = materializedCache(sessionOf())
+  const load = cache.load.bind(cache)
+  let passedStat: unknown
+  cache.load = async (ids, known, host) => {
+    passedStat = host?.stat
+    return load(ids, known)
+  }
+  await call(boot(cache, undefined, { stat: async () => ({ revision: 'cold-a:9' }) }))
+  assert.equal(typeof passedStat, 'function')
 })

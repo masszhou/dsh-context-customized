@@ -11,7 +11,8 @@ import {
   useTimelineSource,
 } from '../../src/client/timelineSource'
 import type { ContextTimeline, ContextTimelineDetail } from '../../src/shared/types'
-import { mount, text, until } from './helpers/kit'
+import { mount, until } from './helpers/kit'
+import { detail, DetailProbe, probeRead, slimHead, stubDetailFetch } from './helpers/detailFixtures'
 
 afterEach(() => {
   resetTimelineDetailStores()
@@ -19,38 +20,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
-
-function detail(rev: number, over: Record<string, unknown> = {}): ContextTimelineDetail {
-  return {
-    rev,
-    requests: [{ seq: rev, time: 0, system: 1, tools: 2, user: 3, inject: 0, assistant: 4, tool: 5, total: 15 }],
-    events: [{ seq: rev, time: 0, kind: 'inject', form: 'context' }],
-    nodes: [{ seq: rev, cat: 'user', tokens: 3 }],
-    droppedNodes: 0,
-    archive: [],
-    ...over,
-  }
-}
-
-function slimHead(rev: number, over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    ok: true,
-    model: 'm',
-    current: { system: 1, tools: 2, user: 3, inject: 0, skill: 0, assistant: 4, tool: 5, total: 15 },
-    counts: { turns: 1, steps: 1, injects: 1, compactions: 0, prunes: 0 },
-    last: { seq: 9, total: 15, prompt: 14 },
-    detailRev: rev,
-    ...over,
-  }
-}
-
-function stubDetailFetch(behavior: () => { status?: number; body?: unknown }): void {
-  vi.stubGlobal('fetch', async () => {
-    const outcome = await behavior()
-    const status = outcome.status ?? 200
-    return { ok: status === 200, status, json: async () => outcome.body }
-  })
-}
 
 describe('detailOf', () => {
   test('rejects non-records and revision-less/negative/NaN payloads; a served payload narrows per item', () => {
@@ -82,12 +51,13 @@ describe('detailOf', () => {
     }))
     assert.equal(withOps?.fileOps?.length, 1, 'junk entries drop')
     assert.equal(withOps?.fileOpsFloor, 4)
-    const withSpans = detailOf(detail(1, {
-      spans: [{ kind: 'ttft', start: 0, end: 100 }, null],
-    }))
+    const withSpans = detailOf(detail(1, { spans: [{ kind: 'ttft', start: 0, end: 100 }, null] }))
     assert.equal(withSpans?.spans?.length, 1, 'junk span entries drop')
     assert.equal(detailOf(detail(1))?.fileOps, undefined)
     assert.equal(detailOf(detail(1))?.spans, undefined)
+    const withArchive = detailOf(detail(1, { systemArchive: [{ seq: 2, time: 200, tokens: 3, gone: 5 }, null, 'junk'] }))
+    assert.deepEqual(withArchive?.systemArchive, [{ seq: 2, time: 200, tokens: 3, gone: 5 }])
+    assert.equal(detailOf(detail(1))?.systemArchive, undefined)
   })
 
   test('the slim head rides through sanitized; a malformed head drops alone', () => {
@@ -136,7 +106,7 @@ describe('makeDetailFetcher', () => {
     const seen: { url?: unknown; body?: unknown } = {}
     vi.stubGlobal('fetch', async (url: unknown, init: { body: string }) => {
       seen.url = url
-      seen.body = JSON.parse(String(init.body))
+      seen.body = JSON.parse(init.body)
       return { ok: true, status: 200, json: async () => ({ ok: true, value: detail(4) }) }
     })
     const d = await makeDetailFetcher('s1')!()
@@ -278,7 +248,7 @@ describe('DetailStore', () => {
 
   test('a rev bump during an in-flight read stacks nothing, then trails after settle', async () => {
     let gate!: () => void
-    const first = new Promise<ContextTimelineDetail | null>(resolve => { gate = () => resolve(detail(1)) })
+    const first = new Promise<ContextTimelineDetail | null>(resolve => { gate = () => { resolve(detail(1)) } })
     let call = 0
     const store = new DetailStore(() => {
       call++
@@ -376,7 +346,7 @@ describe('DetailStore', () => {
     const { fetcher, calls } = scriptedFetcher([new Error('offline'), detail(1)])
     const store = new DetailStore(fetcher, 20)
     store.request(1)
-    await until(() => store.getSnapshot().failed === true, 'the failure never surfaced')
+    await until(() =>  store.getSnapshot().failed, 'the failure never surfaced')
     assert.equal(store.getSnapshot().detail, null)
     await until(() => store.getSnapshot().detail?.rev === 1, 'the trailing recovery never landed')
     assert.equal(store.getSnapshot().failed, false)
@@ -411,7 +381,7 @@ describe('DetailStore', () => {
     const { fetcher, calls } = scriptedFetcher([null, detail(1)])
     const store = new DetailStore(fetcher, 0)
     store.request(1)
-    await until(() => store.getSnapshot().failed === true, 'the absent read never settled')
+    await until(() =>  store.getSnapshot().failed, 'the absent read never settled')
     assert.equal(calls.length, 1)
     store.retry()
     await until(() => store.getSnapshot().detail?.rev === 1, 'the timer-less retry never fired')
@@ -439,7 +409,7 @@ describe('DetailStore', () => {
     store.request(1)
     await settle()
     store.request(2)
-    await until(() => store.getSnapshot().pending === false, 'the absent read never settled')
+    await until(() => ! store.getSnapshot().pending, 'the absent read never settled')
     assert.equal(store.getSnapshot().detail?.rev, 1)
     assert.equal(store.getSnapshot().failed, false)
   })
@@ -490,30 +460,23 @@ describe('DetailStore', () => {
 
 })
 
-function SourceProbe(props: { sessionId: string; value?: unknown; useProjection?: (key: string) => unknown }): ReactElement {
-  const useProjection = props.useProjection ?? ((key: string) => (key === 'contextTimeline' ? props.value : undefined))
-  const source = useTimelineSource({
-    sessionId: props.sessionId,
-    useProjection,
-  })
-  const data = source.data
-  return h('div', null,
-    h('span', { 'data-k': 'state' }, source.detailState),
-    h('span', { 'data-k': 'steps' }, data === null ? 'null' : String(data.requests.length)),
-    h('span', { 'data-k': 'turns' }, String(data?.counts?.turns ?? 'x')),
-    h('span', { 'data-k': 'rev' }, String(data?.detailRev ?? 'x')),
-    h('span', { 'data-k': 'floors' }, `${String(data?.surfaceFloor ?? 'x')}/${String(data?.archiveFloor ?? 'x')}`),
-    h('span', { 'data-k': 'ops' }, String(data?.fileOps?.length ?? 'x')),
-    h('span', { 'data-k': 'spans' }, String(data?.spans?.length ?? 'x')),
-    h('span', { 'data-k': 'model' }, data?.model ?? 'x'),
-    h('button', { 'data-k': 'retry', onClick: source.retryDetail }, 'retry'))
-}
-
-function probeRead(container: HTMLElement, key: string): string {
-  return text(container.querySelector(`[data-k="${key}"]`) as HTMLElement)
+function ArchiveProbe(): ReactElement {
+  const source = useTimelineSource({ sessionId: 's1' })
+  return h('span', { 'data-k': 'arch' }, source.data?.systemArchive?.map(node => node.seq).join(',') ?? 'x')
 }
 
 describe('useTimelineSource', () => {
+  test('a served system archive reaches the merged timeline', async () => {
+    resetTimelineDetailStores()
+    stubDetailFetch(() => ({ body: { ok: true, value: detail(1, { head: slimHead(1), systemArchive: [{ seq: 2, time: 200, tokens: 3 }] }) } }))
+    const m = await mount(h(ArchiveProbe, null))
+    try {
+      await until(() => m.container.querySelector('[data-k="arch"]')?.textContent === '2', 'the system archive merges')
+    } finally {
+      await m.unmount()
+    }
+  })
+
   test('a refold never merges the previous generation into the pushed head', async () => {
     vi.useFakeTimers()
     const response = (value: ContextTimelineDetail) => ({ ok: true, json: async () => ({ ok: true, value }) })
@@ -526,10 +489,10 @@ describe('useTimelineSource', () => {
       calls++
       return calls === 1 ? first : second
     })
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: slimHead(5) }))
+    const m = await mount(h(DetailProbe, { sessionId: 's1', value: slimHead(5) }))
     try {
       await act(async () => { await vi.advanceTimersByTimeAsync(300) })
-      await m.update(h(SourceProbe, { sessionId: 's1', value: slimHead(2) }))
+      await m.update(h(DetailProbe, { sessionId: 's1', value: slimHead(2) }))
       await act(async () => { await vi.advanceTimersByTimeAsync(300) })
       await act(async () => {
         resolve(response(detail(5)))
@@ -552,7 +515,7 @@ describe('useTimelineSource', () => {
     }
   })
 
-  test('the inline generation passes through untouched and never fetches', async () => {
+  test('the inline generation serves its own series, zeroing an omitted read, and never fetches', async () => {
     let calls = 0
     stubDetailFetch(() => {
       calls++
@@ -562,16 +525,20 @@ describe('useTimelineSource', () => {
       ok: true,
       model: 'inline-m',
       current: { system: 1, tools: 2, user: 3, inject: 0, skill: 0, assistant: 4, tool: 5, total: 15 },
-      requests: [{ seq: 1, time: 0, system: 1, tools: 2, user: 3, inject: 0, assistant: 4, tool: 5, total: 15 }],
+      requests: [
+        { seq: 1, time: 0, system: 1, tools: 2, user: 3, inject: 0, assistant: 4, tool: 5, total: 15, prompt: 100 },
+        { seq: 2, time: 0, system: 1, tools: 2, user: 3, inject: 0, assistant: 4, tool: 5, total: 15, prompt: 100, cacheRead: 40 },
+      ],
       events: [],
       nodes: [],
       droppedNodes: 0,
       archive: [],
     }
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: inline }))
+    const m = await mount(h(DetailProbe, { sessionId: 's1', value: inline }))
     await new Promise(resolve => setTimeout(resolve, 350))
     assert.equal(probeRead(m.container, 'state'), 'legacy')
-    assert.equal(probeRead(m.container, 'steps'), '1')
+    assert.equal(probeRead(m.container, 'steps'), '2')
+    assert.equal(probeRead(m.container, 'cache'), '0,40')
     assert.equal(probeRead(m.container, 'model'), 'inline-m')
     assert.equal(calls, 0, 'the inline generation never opens the detail channel')
     await act(async () => {
@@ -585,7 +552,7 @@ describe('useTimelineSource', () => {
     vi.stubGlobal('fetch', () => new Promise(res => {
       resolveRead = () => { res({ ok: true, status: 200, json: async () => ({ ok: true, value: detail(2, { head: slimHead(2) }) }) }) }
     }))
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: undefined }))
+    const m = await mount(h(DetailProbe, { sessionId: 's1', value: undefined }))
     assert.equal(probeRead(m.container, 'state'), 'loading')
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
     await act(async () => { resolveRead() })
@@ -599,12 +566,10 @@ describe('useTimelineSource', () => {
   test('a pushed head arriving after the cold read takes the channel back', async () => {
     let servedRev = 1
     vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ ok: true, value: detail(servedRev, { head: slimHead(servedRev, { model: servedRev === 1 ? 'cold-m' : 'pushed-m' }) }) }) }))
-    let pushed: unknown = undefined
+    // oxlint-disable-next-line eslint/prefer-const
+    let pushed: unknown
     function PushProbe(): ReactElement {
-      return h(SourceProbe, {
-        sessionId: 's1',
-        useProjection: (key: string) => (key === 'contextTimeline' ? pushed : undefined),
-      })
+      return h(DetailProbe, { sessionId: 's1', useProjection: (key: string) => (key === 'contextTimeline' ? pushed : undefined) })
     }
     const m = await mount(h(PushProbe, null))
     await until(() => probeRead(m.container, 'state') === 'ready', 'the cold read never landed')
@@ -618,30 +583,15 @@ describe('useTimelineSource', () => {
     await m.unmount()
   })
 
-  test('the cold read failing arms the retry affordance instead of stalling', async () => {
-    let online = false
-    stubDetailFetch(() => {
-      if (!online) throw new Error('offline')
-      return { body: { ok: true, value: detail(1, { head: slimHead(1) }) } }
-    })
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: undefined }))
-    await until(() => probeRead(m.container, 'state') === 'failed', 'the cold failure never surfaced')
-    assert.equal(probeRead(m.container, 'steps'), 'null')
-    online = true
-    await act(async () => {
-      ;(m.container.querySelector('[data-k="retry"]') as HTMLElement).click()
-    })
-    await until(() => probeRead(m.container, 'state') === 'ready', 'the retry never recovered')
-    await m.unmount()
-  })
-
-  test('an unrenderable cold start — headless payload, absent answer, or no session id — types the failure', async () => {
-    for (const [label, body] of [
-      ['headless', { ok: true, value: detail(1) }],
-      ['absent', { ok: true, value: null }],
+  test('an unrenderable start — headless payload, absent answer, or no session id — types the failure', async () => {
+    for (const [label, body, value] of [
+      ['headless', { ok: true, value: detail(1) }, undefined],
+      ['absent', { ok: true, value: null }, undefined],
+      ['absent beside a served head', { ok: true, value: null }, slimHead(1)],
     ] as const) {
+      resetTimelineDetailStores()
       stubDetailFetch(() => ({ body }))
-      const m = await mount(h(SourceProbe, { sessionId: 's1', value: undefined }))
+      const m = await mount(h(DetailProbe, { sessionId: 's1', value }))
       await until(() => probeRead(m.container, 'state') === 'failed', `the ${label} cold start never surfaced its failure`)
       await m.unmount()
     }
@@ -650,7 +600,7 @@ describe('useTimelineSource', () => {
       emptyCalls++
       return { body: { ok: true, value: detail(1, { head: slimHead(1) }) } }
     })
-    const m = await mount(h(SourceProbe, { sessionId: '', value: undefined }))
+    const m = await mount(h(DetailProbe, { sessionId: '', value: undefined }))
     await new Promise(resolve => setTimeout(resolve, 30))
     assert.equal(probeRead(m.container, 'state'), 'loading', 'no session address keeps the waiting screen')
     assert.equal(emptyCalls, 0, 'no session address opens no channel')
@@ -675,7 +625,7 @@ describe('useTimelineSource', () => {
         }),
       }) }
     }))
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: slimHead(3) }))
+    const m = await mount(h(DetailProbe, { sessionId: 's1', value: slimHead(3) }))
     assert.equal(probeRead(m.container, 'state'), 'loading')
     assert.equal(probeRead(m.container, 'turns'), '1', 'the head counters render before the detail lands')
     assert.equal(probeRead(m.container, 'steps'), '0', 'the collections wait for the channel')
@@ -694,41 +644,67 @@ describe('useTimelineSource', () => {
   test('a rev bump on the pushed head refetches the detail', async () => {
     let served = 3
     stubDetailFetch(() => ({ body: { ok: true, value: detail(served) } }))
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: slimHead(3) }))
+    const m = await mount(h(DetailProbe, { sessionId: 's1', value: slimHead(3) }))
     await until(() => probeRead(m.container, 'state') === 'ready', 'the first read never landed')
     assert.equal(detailStoreOf('s1').getSnapshot().detail?.rev, 3)
     served = 4
-    await m.update(h(SourceProbe, { sessionId: 's1', value: slimHead(4) }))
+    await m.update(h(DetailProbe, { sessionId: 's1', value: slimHead(4) }))
     assert.equal(probeRead(m.container, 'rev'), '4')
     await until(() => detailStoreOf('s1').getSnapshot().detail?.rev === 4, 'the refetch never landed')
     await m.unmount()
   })
 
-  test('the failed read arms the retry affordance, which refires the read', async () => {
-    let online = false
-    let calls = 0
-    stubDetailFetch(() => {
-      calls++
-      if (!online) throw new Error('offline')
-      return { body: { ok: true, value: detail(1) } }
-    })
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: slimHead(1) }))
-    await until(() => probeRead(m.container, 'state') === 'failed', 'the failure never surfaced')
-    online = true
-    await act(async () => {
-      ;(m.container.querySelector('[data-k="retry"]') as HTMLElement).click()
-    })
-    await until(() => probeRead(m.container, 'state') === 'ready', 'the retry never recovered')
-    assert.ok(calls >= 2)
-    await m.unmount()
+  test('a failed read, cold or beside a served head, arms the retry affordance which refires the read', async () => {
+    for (const value of [undefined, slimHead(1)]) {
+      const scenario = value === undefined ? 'cold' : 'served head'
+      resetTimelineDetailStores()
+      let online = false
+      let calls = 0
+      stubDetailFetch(() => {
+        calls++
+        if (!online) throw new Error('offline')
+        return { body: { ok: true, value: detail(1, { head: slimHead(1) }) } }
+      })
+      const m = await mount(h(DetailProbe, { sessionId: 's1', value }))
+      await until(() => probeRead(m.container, 'state') === 'failed', `the failure never surfaced: ${scenario}`)
+      if (value === undefined) assert.equal(probeRead(m.container, 'steps'), 'null')
+      online = true
+      await act(async () => {
+        ;(m.container.querySelector('[data-k="retry"]') as HTMLElement).click()
+      })
+      await until(() => probeRead(m.container, 'state') === 'ready', `the retry never recovered: ${scenario}`)
+      assert.ok(calls >= 2)
+      await m.unmount()
+    }
   })
 
-  test('an absent answer (the session left the live set) surfaces the failed note', async () => {
-    stubDetailFetch(() => ({ body: { ok: true, value: null } }))
-    const m = await mount(h(SourceProbe, { sessionId: 's1', value: slimHead(1) }))
-    await until(() => probeRead(m.container, 'state') === 'failed', 'absence never surfaced')
-    await m.unmount()
+  test('an omitted cache read serves as an explicit zero once the route reports reads', async () => {
+    stubDetailFetch(() => ({
+      body: {
+        ok: true,
+        value: detail(1, {
+          requests: [
+            { seq: 1, time: 0, total: 10, prompt: 100 },
+            { seq: 2, time: 0, total: 10, prompt: 100, cacheRead: 40 },
+          ],
+        }),
+      },
+    }))
+    const reported = await mount(h(DetailProbe, { sessionId: 's1', value: slimHead(1) }))
+    await until(() => probeRead(reported.container, 'state') === 'ready', 'the reporting detail never landed')
+    assert.equal(probeRead(reported.container, 'cache'), '0,40')
+    await reported.unmount()
+
+    resetTimelineDetailStores()
+    stubDetailFetch(() => ({
+      body: { ok: true, value: detail(1, { requests: [{ seq: 1, time: 0, total: 10, prompt: 100 }] }) },
+    }))
+    const silent = await mount(h(DetailProbe, { sessionId: 's2', value: slimHead(1) }))
+    await until(() => probeRead(silent.container, 'state') === 'ready', 'the silent detail never landed')
+    assert.equal(probeRead(silent.container, 'cache'), 'x', 'a route that never reports reads keeps its gaps')
+    await silent.unmount()
   })
+
 })
 
 describe('DetailStore — eager first read, warm-up, and the byte budget', () => {
@@ -764,7 +740,7 @@ describe('DetailStore — eager first read, warm-up, and the byte budget', () =>
     store.warm(1)
     await until(() => store.getSnapshot().detail?.rev === 1, 'the warm read never landed')
     assert.equal(calls, 1)
-    assert.ok(store.byteSize >= detailBytesOf(detail(1)))
+    assert.ok(store.byteSize > detailBytesOf(detail(1)))
     assert.equal(store.active, false, 'a warm-up arms no subscriber')
     store.warm(1)
     await new Promise(resolve => setTimeout(resolve, 5))
@@ -778,7 +754,7 @@ describe('DetailStore — eager first read, warm-up, and the byte budget', () =>
     vi.useFakeTimers()
     const huge = detail(1, { nodes: Array.from({ length: 3_000 }, (_, i) => ({ seq: i, cat: 'user', tokens: 1 })) })
     vi.stubGlobal('fetch', async (_url: unknown, init?: { body?: string }) => {
-      const id = JSON.parse(init?.body ?? '{}').sessionId as string
+      const id = (JSON.parse(init?.body ?? '{}') as { sessionId: string }).sessionId
       return { ok: true, status: 200, json: async () => ({ ok: true, value: id.startsWith('huge') ? huge : detail(1, { nodes: [{ seq: 1, cat: 'user', tokens: 1 }] }) }) }
     })
     const small = detailStoreOf('small')
@@ -788,7 +764,7 @@ describe('DetailStore — eager first read, warm-up, and the byte budget', () =>
     assert.equal(small.hasPayload, true)
     const hugeStores: DetailStore[] = []
     for (let i = 0; i < 10; i++) {
-      const store = detailStoreOf('huge-' + i)
+      const store = detailStoreOf(`huge-${i}`)
       const off = store.subscribe(() => {})
       store.request(1)
       await vi.advanceTimersByTimeAsync(20)
@@ -804,6 +780,7 @@ describe('DetailStore — eager first read, warm-up, and the byte budget', () =>
   test('detailBytesOf weighs every served collection', () => {
     const base = detailBytesOf(detail(1))
     assert.ok(detailBytesOf(detail(1, { requests: [1, 2, 3] })) > base)
+    assert.ok(detailBytesOf(detail(1, { systemArchive: [{ seq: 1, time: 1, tokens: 4 }] })) > base)
     assert.ok(detailBytesOf(detail(1, { fileOps: [{ seq: 1, path: 'a', kind: 'read', tool: 'read', err: false, added: 0, removed: 0 }] })) > base)
     assert.ok(detailBytesOf(detail(1, { commands: [{ seq: 1, time: 1, tool: 'bash', cmd: 'ls', start: 1, status: 'completed', err: false }] })) > base)
     assert.ok(detailBytesOf(detail(1, { spans: [{ kind: 'ttft', start: 0, end: 1 }] })) > base)
@@ -944,7 +921,7 @@ describe('DetailStore — catch-up and store-map edges', () => {
     resetTimelineDetailStores()
     const offs: Array<() => void> = []
     for (let i = 0; i < 64; i++) {
-      const store = detailStoreOf('active-' + i)
+      const store = detailStoreOf(`active-${i}`)
       offs.push(store.subscribe(() => {}))
     }
     const current = detailStoreOf('returned')

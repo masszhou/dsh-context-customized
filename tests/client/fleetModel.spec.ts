@@ -6,13 +6,13 @@ import { invalidate, resetInvalidations } from '../../src/client/invalidation'
 import { type AgentNode } from '../../src/client/agentTree'
 import { type ContextTimeline, type ContextEventRecord } from '../../src/shared/types'
 import { TestClientCtx, asClientCtx } from './helpers/harness'
-import { flush, mount, until, query, text, wheel, makeKit, makeTranslate, queryAll } from './helpers/kit'
+import { assertElementAttribute, assertElementCount, assertElementText, flush, mount, until, query, text, wheel, makeKit, makeTranslate, queryAll } from './helpers/kit'
 import { makeAgentHeads } from '../../src/client/agentHeads'
 import { watchFleetTab } from '../../src/client/fleetTab'
 import { createContextSettings } from '../../src/client/settings'
 import { measureDock } from '../../src/client/dockMeasure'
-import { clampSpacerScroll, containHorizontalOverscroll, wheelScrollHorizontally } from '../../src/client/overscroll'
-import { activateViewTab, currentFleetMemberFocus, openContextSidebar, requestContextFocus, requestFleetMemberFocus, subscribeContextFocus, takeContextFocus, useFleetMemberFocus } from '../../src/client/viewFocus'
+import { clampSpacerScroll, containHorizontalOverscroll, wheelScrollHorizontally, wheelScrollVertically } from '../../src/client/overscroll'
+import { activateViewTab, currentFleetMemberFocus, openContextSidebar, requestContextFocus, requestContextView, requestFleetMemberFocus, subscribeContextFocus, subscribeContextView, takeContextFocus, takeContextViewRequest, useFleetMemberFocus } from '../../src/client/viewFocus'
 import { disposeRetention } from '../../src/client/retention'
 import { DICT_EN } from '../../src/client/i18n'
 import { makeViewKit } from '../../src/client/viewkit'
@@ -89,12 +89,8 @@ describe('teamOfSnapshot', () => {
         },
       },
     }
-    assert.deepEqual(teamOfSnapshot(snapshot, forest)?.members, [
-      { id: 'root', name: 'lead', role: 'lead', phase: 'active' },
-      { id: 'kid', name: 'agent-1', role: 'teammate', phase: 'active' },
-    ])
-    assert.equal(teamOfSnapshot({ byId: { root: { projectionValues: { agentTeam: { enabled: false, tasks: [] } } } } }, forest), null,
-      'Team mode off keeps the plain fleet')
+    assert.deepEqual(teamOfSnapshot(snapshot, forest)?.members, [{ id: 'root', name: 'lead', role: 'lead', phase: 'active' }, { id: 'kid', name: 'agent-1', role: 'teammate', phase: 'active' }])
+    assert.equal(teamOfSnapshot({ byId: { root: { projectionValues: { agentTeam: { enabled: false, tasks: [] } } } } }, forest), null, 'Team mode off keeps the plain fleet')
   })
 })
 
@@ -210,7 +206,7 @@ describe('useFleetModel', () => {
       headOfMany: (): Promise<Map<string, ContextTimeline>> => {
         calls += 1
         if (fail) return Promise.reject(new Error('down'))
-        return Promise.resolve(new Map())
+        return Promise.resolve(new Map<string, ContextTimeline>())
       },
     }
     const box: { current: FleetModel | null } = { current: null }
@@ -406,14 +402,14 @@ describe('watchFleetTab — the Fleet tab\'s own gate', () => {
     assert.equal(registration.locale, NS)
     assert.equal(registration.label?.(), 'Fleet')
     const m = await mount(component({ sessionId: 's-1' }) as ReactElement)
-    assert.equal(text(query(m.container, '.fleet-view')), 'fleet')
+    assertElementText(m.container, '.fleet-view', 'fleet')
     await m.unmount()
     dispose()
     assert.deepEqual(ctx.slots.of('conversation.view'), [], 'the watcher dispose unwinds the tab')
     ctx.dispose()
 
     const bare = new TestClientCtx()
-    ;(bare.slots as unknown as { register: () => unknown }).register = () => undefined
+    ;(bare.slots as unknown as { register: () => unknown }).register = () => {}
     const guarded = wire(bare)
     guarded.settings.set('fleetTab', 'hide')
     guarded.settings.set('fleetTab', 'show')
@@ -567,6 +563,16 @@ function scroller(scrollLeft: number, clientWidth: number, scrollWidth: number):
   return el
 }
 
+function columnScroller(top: number, clientHeight: number, scrollHeight: number): HTMLDivElement {
+  const el = document.createElement('div')
+  Object.defineProperties(el, {
+    scrollTop: { configurable: true, value: top, writable: true },
+    clientHeight: { configurable: true, value: clientHeight },
+    scrollHeight: { configurable: true, value: scrollHeight },
+  })
+  return el
+}
+
 describe('containHorizontalOverscroll', () => {
   test('cancels only the horizontal gestures the scroller cannot consume', () => {
     const el = scroller(100, 100, 300)
@@ -620,6 +626,24 @@ describe('wheelScrollHorizontally', () => {
     release()
   })
 })
+
+describe('wheelScrollVertically', () => {
+  test('clamps inside the overflow and hands rails and sideways gestures to the page', () => {
+    const el = columnScroller(250, 100, 400)
+    const release = wheelScrollVertically(el, el)
+    assert.equal(wheel(el, 0, 120), true, 'the tail clamps at the max scroll')
+    assert.equal(el.scrollTop, 300)
+    assert.equal(wheel(el, 0, -120), true, 'the head clamps at the top')
+    assert.equal(el.scrollTop, 180)
+    assert.equal(wheel(el, 30, 0), false, 'horizontal gestures stay with the page')
+    release()
+    const rail = columnScroller(0, 300, 300)
+    const stopRail = wheelScrollVertically(rail, rail)
+    assert.equal(wheel(rail, 0, 120), false, 'a rail without overflow stays with the page')
+    stopRail()
+  })
+})
+
 })
 
 describe('viewFocus', () => {
@@ -735,31 +759,45 @@ describe('activateViewTab', () => {
 
 describe('focus relays stay bounded and release on dispose', () => {
   test('the pending focus map keeps only its newest sixteen sessions', () => {
-    for (let i = 0; i < 17; i++) requestContextFocus('focus-cap-' + i, i)
+    for (let i = 0; i < 17; i++) requestContextFocus(`focus-cap-${i}`, i)
     assert.equal(takeContextFocus('focus-cap-0'), null)
     assert.equal(takeContextFocus('focus-cap-16'), 16)
   })
 
   test('the member focus map keeps only its newest eight sessions', () => {
-    for (let i = 0; i < 9; i++) requestFleetMemberFocus('member-cap-' + i, 'm' + i)
+    for (let i = 0; i < 9; i++) requestFleetMemberFocus(`member-cap-${i}`, `m${i}`)
     assert.equal(currentFleetMemberFocus('member-cap-0'), null)
     assert.equal(currentFleetMemberFocus('member-cap-8'), 'm8')
+  })
+
+  test('the view relay keeps only its newest sixteen sessions', () => {
+    for (let i = 0; i < 17; i++) requestContextView(`view-cap-${i}`, 'tools')
+    assert.equal(takeContextViewRequest('view-cap-0'), null)
+    assert.equal(takeContextViewRequest('view-cap-16'), 'tools')
   })
 
   test('dispose clears pending relays and listeners', () => {
     let hits = 0
     subscribeContextFocus(() => { hits++ })
+    let views = 0
+    subscribeContextView(() => { views++ })
     requestContextFocus('focus-dispose', 3)
+    requestContextView('view-dispose', 'timeline')
     requestFleetMemberFocus('member-dispose', 'm')
     disposeRetention()
     assert.equal(takeContextFocus('focus-dispose'), null)
+    assert.equal(takeContextViewRequest('view-dispose'), null)
     assert.equal(currentFleetMemberFocus('member-dispose'), null)
     const before = hits
+    const viewsBefore = views
     requestContextFocus('focus-after-1', 1)
     requestContextFocus('focus-after-2', 2)
+    requestContextView('view-after', 'skills')
     assert.equal(hits, before, 'the disposed listeners hear nothing')
+    assert.equal(views, viewsBefore, 'the disposed view listeners hear nothing')
     takeContextFocus('focus-after-1')
     takeContextFocus('focus-after-2')
+    takeContextViewRequest('view-after')
   })
 })
 
@@ -827,10 +865,10 @@ describe('makeViewKit', () => {
     const dicts: Record<'en' | 'zh', Record<string, string>> = { en: { 'files.title': 'File Activity' }, zh: { 'files.title': '文件活动' } }
     const liveT = (key: string, params?: Record<string, string | number>): string => {
       let s = dicts[active as 'en' | 'zh'][key] ?? key
-      if (params) for (const k in params) s = s.replace('{' + k + '}', String(params[k]))
+      if (params) for (const k in params) s = s.replace(`{${k}}`, String(params[k]))
       return s
     }
-    const kit = makeViewKit(liveT, locale as never)
+    const kit = makeViewKit(liveT, locale)
     const Live = (): ReturnType<typeof h> => {
       kit.useLocaleTick()
       return h('span', null, kit.t('files.title'))
@@ -862,13 +900,9 @@ describe('ContextIcon', () => {
   test('draws the colourful sheet at the requested edge', async () => {
     const m = await mount(h(ContextIcon, { size: 16, className: 'lc-title-icon' }))
     const svg = query<SVGSVGElement>(m.container, 'svg')
-    assert.equal(svg.getAttribute('width'), '16')
-    assert.equal(svg.getAttribute('height'), '16')
-    assert.equal(svg.getAttribute('viewBox'), '0 0 1024 1024')
-    assert.equal(svg.getAttribute('class'), 'lc-title-icon')
-    assert.equal(svg.getAttribute('aria-hidden'), 'true')
+    assert.deepEqual(['width', 'height', 'viewBox', 'class', 'aria-hidden'].map(name => svg.getAttribute(name)), ['16', '16', '0 0 1024 1024', 'lc-title-icon', 'true'])
     const paths = queryAll<SVGPathElement>(m.container, 'path')
-    assert.equal(paths.length, 10)
+    assertElementCount(m.container, 'path', 10)
     const fills = paths.map(p => p.getAttribute('fill'))
     assert.ok(fills.every(f => typeof f === 'string' && f.startsWith('#')))
     assert.equal(new Set(fills).size, 6, 'the six palette colours all appear')
@@ -878,16 +912,14 @@ describe('ContextIcon', () => {
   test('defaults to a size and can drop the class', async () => {
     const m = await mount(h(ContextIcon, {}))
     const svg = query<SVGSVGElement>(m.container, 'svg')
-    assert.equal(svg.getAttribute('width'), '20')
-    assert.equal(svg.getAttribute('height'), '20')
-    assert.equal(svg.getAttribute('class'), null)
+    assert.deepEqual(['width', 'height', 'class'].map(name => svg.getAttribute(name)), ['20', '20', null])
     await m.unmount()
   })
 
   test('the panel-list glyph defaults to the mono seat at 18px', async () => {
     const m = await mount(h(InsightPanelIcon))
     const svg = query<SVGSVGElement>(m.container, 'svg')
-    assert.equal(svg.getAttribute('width'), '18')
+    assertElementAttribute(m.container, 'svg', 'width', '18')
     assert.ok(svg.innerHTML.includes('currentColor'), 'the mono mask inks the sheet')
     await m.unmount()
   })
@@ -897,19 +929,13 @@ describe('ContextIcon', () => {
     const svg = query<SVGSVGElement>(m.container, 'svg')
     assert.equal(svg.innerHTML.match(/fill="#[0-9A-Fa-f]{6}"/g), null, 'no palette fill survives')
     const rects = queryAll<SVGRectElement>(m.container, 'rect')
-    assert.equal(
-      rects.filter(r => r.getAttribute('fill') === 'currentColor').length,
-      1,
-      'one current-colour shape carries the whole glyph',
-    )
-    assert.equal(queryAll<SVGPathElement>(m.container, 'path').length, 10)
+    assert.equal(rects.filter(r => r.getAttribute('fill') === 'currentColor').length, 1, 'one current-colour shape carries the whole glyph')
+    assertElementCount(m.container, 'path', 10)
     const [hole, thin] = queryAll<SVGMaskElement>(m.container, 'mask')
     assert.match(hole.id, /-hole$/)
     assert.match(thin.id, /-thin$/)
     const shifts = queryAll<SVGRectElement>(thin, 'rect').filter(r => r.getAttribute('fill') === '#000')
-    assert.deepEqual(shifts.map(r => r.getAttribute('transform')), [
-      'translate(17 0)', 'translate(-17 0)', 'translate(0 17)', 'translate(0 -17)',
-    ])
+    assert.deepEqual(shifts.map(r => r.getAttribute('transform')), ['translate(17 0)', 'translate(-17 0)', 'translate(0 17)', 'translate(0 -17)'])
     assert.ok(shifts.every(r => r.getAttribute('mask') === `url(#${hole.id})`))
     await m.unmount()
   })
@@ -945,9 +971,8 @@ describe('makeContextTabTitle — the chip-title seat', () => {
     const { t } = makeKit()
     const Title = makeContextTabTitle(t)
     const m = await mount(h(Title))
-    assert.equal(query<SVGSVGElement>(m.container, 'svg').getAttribute('width'), '16')
-    const label = query<HTMLSpanElement>(m.container, '.lc-title-label')
-    assert.equal(text(label), 'Context')
+    assertElementAttribute(m.container, 'svg', 'width', '16')
+    assertElementText(m.container, '.lc-title-label', 'Context')
     await m.unmount()
   })
 

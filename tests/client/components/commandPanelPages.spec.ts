@@ -5,7 +5,7 @@ import { type CommandPage } from '../../../src/shared/types'
 import { type Command } from '../../../src/client/commands'
 import { type CommandPageFetcher } from '../../../src/client/commandPages'
 import { useCommandLog } from '../../../src/client/components/useCommandLog'
-import { click, mount, query, queryAll, settle, text, until, makeKit } from '../helpers/kit'
+import { deferred, ControlledResizeObserver, assertElementCount, assertElementExists, assertElementText, click, mount, query, queryAll, settle, text, until, makeKit } from '../helpers/kit'
 import { typeInto, Panel, cmd, rowTexts } from './commandPanelHarness'
 import { makeCommandPanel } from '../../../src/client/components/commandPanel'
 import { restoreLayout, stubClientSizes } from '../helpers/layout'
@@ -20,13 +20,6 @@ describe('commandPanelPages', () => {
 
 function page(commands: CommandPage['commands'], atStart: boolean, total: number): CommandPage {
   return { commands, atStart, total }
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void } {
-  let resolve!: (value: T) => void
-  let reject!: (reason: unknown) => void
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
-  return { promise, resolve, reject }
 }
 
 function PagedPanel(props: { commands: Command[]; floor?: number; fetchOlder?: CommandPageFetcher }): ReactElement {
@@ -48,18 +41,14 @@ describe('CommandPanel — incremental history fill', () => {
       calls.push(beforeSeq)
       return pages.shift() ?? null
     }
-    const m = await mount(h(PagedPanel, {
-      commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })],
-      floor: 9,
-      fetchOlder,
-    }))
+    const m = await mount(h(PagedPanel, { commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })], floor: 9, fetchOlder }))
     try {
       await until(() => rowTexts(m.container).length === 7, 'the history never filled')
       assert.deepEqual(calls, [10, 6, 2], 'each page starts below the previous page’s oldest record')
       assert.ok(text(m.container).includes('echo 0'), 'the log’s first record is reachable')
       assert.equal(queryAll(m.container, '.lc-cmd-chips .lc-gran-btn b')[0]?.textContent, '7', 'the All chip counts the whole log')
       assert.ok(!text(m.container).includes('Covering'), 'a complete fill drops the coverage note')
-      assert.equal(queryAll(m.container, '.lc-cmd-floor-btn').length, 0)
+      assertElementCount(m.container, '.lc-cmd-floor-btn', 0)
     } finally {
       await m.unmount()
     }
@@ -74,11 +63,7 @@ describe('CommandPanel — incremental history fill', () => {
       assert.ok(next !== undefined)
       return next.promise
     }
-    const m = await mount(h(PagedPanel, {
-      commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })],
-      floor: 9,
-      fetchOlder,
-    }))
+    const m = await mount(h(PagedPanel, { commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })], floor: 9, fetchOlder }))
     try {
       await until(() => text(m.container).includes('Loading earlier runs…'), 'the fill never started')
       assert.ok(!text(m.container).includes('/ 600'), 'the total is unknown before the first page')
@@ -96,16 +81,12 @@ describe('CommandPanel — incremental history fill', () => {
     const fetchOlder = vi.fn<() => Promise<CommandPage | null>>()
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(page([cmd(8, { cmd: 'echo 8' })], true, 3))
-    const m = await mount(h(PagedPanel, {
-      commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })],
-      floor: 9,
-      fetchOlder,
-    }))
+    const m = await mount(h(PagedPanel, { commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })], floor: 9, fetchOlder }))
     try {
       await until(() => text(m.container).includes('older ones could not be loaded'), 'the failure note never landed')
       assert.ok(text(m.container).includes('Loaded 2 runs'))
       assert.equal(rowTexts(m.container).length, 2, 'the served records stay')
-      assert.equal(text(query(m.container, '.lc-cmd-floor-btn')), RETRY)
+      assertElementText(m.container, '.lc-cmd-floor-btn', RETRY)
       await click(query(m.container, '.lc-cmd-floor-btn'))
       await until(() => rowTexts(m.container).length === 3, 'the retry never resumed')
       assert.ok(!text(m.container).includes('could not be loaded'))
@@ -117,11 +98,7 @@ describe('CommandPanel — incremental history fill', () => {
 
   test('a page that makes no backward progress fails the fill instead of looping', async () => {
     const fetchOlder = async (): Promise<CommandPage | null> => page([cmd(10, { cmd: 'echo 10' })], false, 99)
-    const m = await mount(h(PagedPanel, {
-      commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })],
-      floor: 9,
-      fetchOlder,
-    }))
+    const m = await mount(h(PagedPanel, { commands: [cmd(10, { cmd: 'echo 10' }), cmd(12, { cmd: 'echo 12' })], floor: 9, fetchOlder }))
     try {
       await until(() => text(m.container).includes('older ones could not be loaded'), 'the no-progress guard never fired')
       assert.equal(rowTexts(m.container).length, 2)
@@ -146,7 +123,7 @@ describe('CommandPanel — incremental history fill', () => {
       const failedTwelve = cmd(12, { cmd: 'echo 12', status: 'failed', end: undefined })
       await m.update(h(PagedPanel, { commands: [failedTwelve, fourteen], floor: 11, fetchOlder }))
       await settle(0)
-      const row = queryAll<HTMLElement>(m.container, '.lc-cmd-row').find(r => text(r).includes('echo 12'))
+      const row = queryAll(m.container, '.lc-cmd-row').find(r => text(r).includes('echo 12'))
       assert.ok(row !== undefined && queryAll(row, '.lc-cmd-st-fail').length === 1, 'the served update replaced the copy')
 
       await m.update(h(PagedPanel, { commands: [failedTwelve, fourteen], floor: 11, fetchOlder }))
@@ -188,7 +165,7 @@ describe('CommandPanel — incremental history fill', () => {
       await settle(40)
       assert.equal(rowTexts(m.container).length, 2)
       assert.equal(fetchOlder.mock.calls.length, 0)
-      assert.equal(queryAll(m.container, '.lc-cmd-floor').length, 0)
+      assertElementCount(m.container, '.lc-cmd-floor', 0)
     } finally {
       await m.unmount()
     }
@@ -236,17 +213,12 @@ describe('CommandPanel — incremental history fill', () => {
 
     const late = deferred<CommandPage | null>()
     const latePager = vi.fn(() => late.promise)
-    const lateMount = await mount(h(PagedPanel, {
-      commands: [cmd(10, { cmd: 'echo 10' })],
-      floor: 9,
-      fetchOlder: latePager,
-    }))
+    const lateMount = await mount(h(PagedPanel, { commands: [cmd(10, { cmd: 'echo 10' })], floor: 9, fetchOlder: latePager }))
     await until(() => latePager.mock.calls.length === 1, 'the late read never started')
     await lateMount.unmount()
     await act(async () => { late.reject(new Error('unmounted')) })
   })
 })
-
 
 describe('CommandPanel — bounded bursts and auto-resume', () => {
   test('a budget-paused fill resumes automatically when the search needs the full history', async () => {
@@ -257,11 +229,7 @@ describe('CommandPanel — bounded bursts and auto-resume', () => {
       seq -= 1
       return page([cmd(seq, { cmd: `deep-${String(seq)}` })], false, 5_000)
     }
-    const m = await mount(h(PagedPanel, {
-      commands: [cmd(4_001, { cmd: 'echo recent' })],
-      floor: 4_000,
-      fetchOlder,
-    }))
+    const m = await mount(h(PagedPanel, { commands: [cmd(4_001, { cmd: 'echo recent' })], floor: 4_000, fetchOlder }))
     try {
       await until(() => calls.length === 12, 'the burst never paused at the budget')
       const rowsBefore = rowTexts(m.container).length
@@ -282,11 +250,7 @@ describe('CommandPanel — bounded bursts and auto-resume', () => {
       seq -= 1
       return page([cmd(seq, { cmd: `old-${String(seq)}` })], false, 5_000)
     }
-    const m = await mount(h(PagedPanel, {
-      commands: [cmd(4_001, { cmd: 'echo recent' })],
-      floor: 4_000,
-      fetchOlder,
-    }))
+    const m = await mount(h(PagedPanel, { commands: [cmd(4_001, { cmd: 'echo recent' })], floor: 4_000, fetchOlder }))
     try {
       await until(() => calls.length === 12, 'the burst never paused at the budget')
       await until(() => calls.length > 12, 'the visible oldest row never auto-resumed the walk')
@@ -294,7 +258,7 @@ describe('CommandPanel — bounded bursts and auto-resume', () => {
       assert.ok(note.includes('Covering') || note.includes('Loading earlier runs'), 'the ongoing fill keeps a coverage note')
       const atMid = calls.length
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)) })
-      assert.ok(calls.length >= atMid, 'the walk keeps advancing without user action')
+      await until(() => calls.length > atMid, 'the walk keeps advancing without user action')
     } finally {
       await m.unmount()
     }
@@ -308,34 +272,6 @@ const Panel = makeCommandPanel(makeKit())
 
 const LIST_HEIGHT = 320
 const T0 = 1_700_000_000_000
-
-class ControlledResizeObserver {
-  static all: ControlledResizeObserver[] = []
-  readonly targets: Element[] = []
-  constructor(readonly callback: ResizeObserverCallback) { ControlledResizeObserver.all.push(this) }
-  static reset(): void { ControlledResizeObserver.all = [] }
-  static rowObserver(): ControlledResizeObserver {
-    const found = ControlledResizeObserver.all.find(entry => entry.targets.some(target => target.classList.contains('lc-cmd-item')))
-    if (found === undefined) throw new Error('no row observer')
-    return found
-  }
-  observe(target: Element): void { this.targets.push(target) }
-  unobserve(target: Element): void {
-    const at = this.targets.indexOf(target)
-    if (at >= 0) this.targets.splice(at, 1)
-  }
-  disconnect(): void { this.targets.length = 0 }
-  settle(height: number, target: Element | undefined = this.targets[0]): void {
-    this.callback(
-      [{
-        target,
-        borderBoxSize: [{ blockSize: height, inlineSize: 400 }],
-        contentRect: { height },
-      } as unknown as ResizeObserverEntry],
-      this as unknown as ResizeObserver,
-    )
-  }
-}
 
 beforeAll(() => {
   stubClientSizes({ 'lc-cmd-list': { width: 500, height: LIST_HEIGHT } })
@@ -369,7 +305,7 @@ function rowSeqs(container: ParentNode): number[] {
 }
 
 async function measureRows(height: (index: number) => number): Promise<void> {
-  const observer = ControlledResizeObserver.rowObserver()
+  const observer = ControlledResizeObserver.rowObserver(target => target.classList.contains('lc-cmd-item'))
   for (const target of [...observer.targets]) {
     const items = queryAll(target.ownerDocument, '.lc-cmd-item')
     const index = items.indexOf(target as HTMLElement)
@@ -412,26 +348,24 @@ describe('CommandPanel row windowing', () => {
   test('never mounts the full list: the window follows the scroll with full-height pads', async () => {
     const m = await mount(h(Panel, { commands: commandsOf(400), workspace: '/repo' }))
     try {
-      const list = query<HTMLElement>(m.container, '.lc-cmd-list')
+      const list = query(m.container, '.lc-cmd-list')
       assert.equal(list.clientHeight, LIST_HEIGHT)
       const initial = queryAll(m.container, '.lc-cmd-item').length
-      assert.ok(initial < 400, `bounded first paint (${initial})`)
-      assert.ok(initial >= 8, 'a window wide enough to scroll through')
-      assert.equal(queryAll(m.container, '.lc-cmd-item').length, 19)
+      assert.equal(initial, 13, 'a bounded first paint wide enough to scroll through')
       assert.equal(rowSeqs(m.container)[0], 0, 'the window starts at the newest row')
-      const [headPad] = queryAll<HTMLElement>(m.container, '.lc-row-pad')
-      assert.equal(headPad.style.height, '11430px', 'a bottom spacer keeps the full scroll height')
+      const [headPad] = queryAll(m.container, '.lc-row-pad')
+      assert.equal(headPad.style.height, '17802px', 'a bottom spacer keeps the full scroll height')
 
       list.scrollTop = 900
       await act(async () => { list.dispatchEvent(new Event('scroll')) })
-      await until(() => queryAll<HTMLElement>(m.container, '.lc-row-pad').length === 2, 'a top pad appears after scrolling')
+      await until(() => queryAll(m.container, '.lc-row-pad').length === 2, 'a top pad appears after scrolling')
       const seqs = rowSeqs(m.container)
-      assert.equal(seqs.length, 27)
-      assert.equal(seqs[0], 22, 'the window starts at the row reaching the viewport top')
-      assert.equal(seqs.at(-1), 48, 'the window ends at the row covering the viewport bottom plus overscan')
-      const [topPad, bottomPad] = queryAll<HTMLElement>(m.container, '.lc-row-pad')
-      assert.equal(topPad.style.height, '660px')
-      assert.equal(bottomPad.style.height, '10530px')
+      assert.equal(seqs.length, 18)
+      assert.equal(seqs[0], 14, 'the window starts at the row reaching the viewport top')
+      assert.equal(seqs.at(-1), 31, 'the window ends at the row covering the viewport bottom plus overscan')
+      const [topPad, bottomPad] = queryAll(m.container, '.lc-row-pad')
+      assert.equal(topPad.style.height, '644px')
+      assert.equal(bottomPad.style.height, '16928px')
       await m.unmount()
     } finally {
       await m.unmount()
@@ -445,24 +379,24 @@ describe('CommandPanel row windowing', () => {
       const m = await mount(h(Panel, { commands: commandsOf(400), workspace: '/repo' }))
       await measureRows(index => (index % 5 === 0 ? 90 : 30))
       assert.ok(queryAll(m.container, '.lc-cmd-item').length < 400, 'mixed heights stay windowed')
-      const [first] = queryAll<HTMLElement>(m.container, '.lc-cmd-toggle')
+      const [first] = queryAll(m.container, '.lc-cmd-toggle')
       assert.ok(first !== undefined)
       assert.equal(first.getAttribute('aria-expanded'), 'false')
       await act(async () => { first.click() })
-      assert.ok(query(m.container, '.lc-cmd-detail') !== null, 'the row expands')
-      assert.equal(queryAll<HTMLElement>(m.container, '.lc-cmd-toggle')[0].getAttribute('aria-expanded'), 'true')
+      assertElementExists(m.container, '.lc-cmd-detail', 'the row expands')
+      assert.equal(queryAll(m.container, '.lc-cmd-toggle')[0].getAttribute('aria-expanded'), 'true')
       assert.ok(queryAll(m.container, '.lc-cmd-item').length < 400, 'the expanded row keeps the list windowed')
-      const observer = ControlledResizeObserver.rowObserver()
+      const observer = ControlledResizeObserver.rowObserver(target => target.classList.contains('lc-cmd-item'))
       const expanded = observer.targets.find(target => (target as HTMLElement).querySelector('.lc-cmd-detail') !== null)
       assert.ok(expanded !== undefined, 'the expanded item is measured')
       await act(async () => { observer.settle(420, expanded) })
       assert.ok(queryAll(m.container, '.lc-cmd-item').length < 400, 'a tall expanded item does not expand the window')
-      await act(async () => { query<HTMLElement>(m.container, '.lc-cmd-toggle').click() })
-      assert.ok(queryAll(m.container, '.lc-cmd-detail').length === 0)
-      await act(async () => { query<HTMLElement>(m.container, '.lc-cmd-toggle').click() })
-      assert.ok(query(m.container, '.lc-cmd-detail') !== null, 'the collapsed row re-expands')
+      await act(async () => { query(m.container, '.lc-cmd-toggle').click() })
+      assertElementCount(m.container, '.lc-cmd-detail', 0)
+      await act(async () => { query(m.container, '.lc-cmd-toggle').click() })
+      assertElementExists(m.container, '.lc-cmd-detail', 'the collapsed row re-expands')
       for (let toggle = 0; toggle < 8; toggle++) {
-        await act(async () => { query<HTMLElement>(m.container, '.lc-cmd-toggle').click() })
+        await act(async () => { query(m.container, '.lc-cmd-toggle').click() })
         assert.equal(queryAll(m.container, '.lc-cmd-detail').length === 1, toggle % 2 === 1, `toggle ${toggle} alternates the detail`)
         assert.ok(queryAll(m.container, '.lc-cmd-item').length < 400, 'every toggle keeps the list windowed')
       }
@@ -480,20 +414,25 @@ describe('CommandPanel row windowing', () => {
       onLocate: rec => { located.push(rec) },
     }))
     try {
-      const roving = queryAll<HTMLElement>(m.container, '.lc-cmd-toggle').filter(toggle => toggle.tabIndex === 0)
+      const roving = queryAll(m.container, '.lc-cmd-toggle').filter(toggle => toggle.tabIndex === 0)
       assert.equal(roving.length, 1, 'one tab stop for the rows')
-      roving[0].focus()
-      roving[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+      await act(async () => {
+        roving[0].focus()
+        roving[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+      })
       await until(() => activeTitle()?.includes('item-0') === true, 'End reaches and focuses the oldest row')
-      assert.equal(queryAll<HTMLElement>(m.container, '.lc-cmd-toggle').filter(toggle => toggle.tabIndex === 0).length, 1)
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+      assert.equal(queryAll(m.container, '.lc-cmd-toggle').filter(toggle => toggle.tabIndex === 0).length, 1)
+      await act(async () => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+      })
       await until(() => activeTitle()?.includes('item-399') === true, 'Home returns focus to the newest row')
-      await act(async () => {})
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      await act(async () => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      })
       await until(() => activeTitle()?.includes('item-398') === true, 'ArrowDown moves one row')
-      const locate = query<HTMLElement>(m.container, '.lc-cmd-time-link')
+      const locate = query(m.container, '.lc-cmd-time-link')
       assert.equal(locate.tagName, 'BUTTON')
-      assert.ok((locate.getAttribute('aria-label') ?? '').length > 0)
+      assert.ok((locate.getAttribute('aria-label') ?? '').startsWith(DICT_EN['cmds.act.reveal']), 'the stamp button names its reveal action')
       await act(async () => { locate.click() })
       assert.equal(located.length, 1)
       await m.unmount()
@@ -506,14 +445,9 @@ describe('CommandPanel row windowing', () => {
     const commands = commandsOf(400).map((rec, i) => ({ ...rec, cmd: `${i === 0 ? 'echo needle' : 'echo item'}-${i}` }))
     const m = await mount(h(Panel, { commands, workspace: '/repo' }))
     try {
-      const input = query<HTMLInputElement>(m.container, 'input.lc-fa-search')
-      await act(async () => {
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-        setter?.call(input, 'needle')
-        input.dispatchEvent(new Event('input', { bubbles: true }))
-      })
+      await typeInto(m.container, 'input.lc-fa-search', 'needle')
       await until(() => queryAll(m.container, '.lc-cmd-item').length === 1, 'the single match renders without spacers')
-      assert.equal(queryAll(m.container, '.lc-row-pad').length, 0)
+      assertElementCount(m.container, '.lc-row-pad', 0)
       await m.unmount()
     } finally {
       await m.unmount()
@@ -530,7 +464,7 @@ const Jump = makeContextJumpButton(asClientCtx(new TestClientCtx()), kit, create
 const SESSION = 'sv-jump'
 
 function chatWith(nodes: unknown): { useChat?: UseChatLike } {
-  return { useChat: (sel => sel({ legacy: { nodes: nodes as readonly ConversationNodeLike[] } })) as UseChatLike }
+  return { useChat: (sel => sel({ legacy: { nodes: nodes as readonly ConversationNodeLike[] } })) }
 }
 
 const reply = { kind: 'assistant', seq: 4, messageId: 'msg-4' }
@@ -540,7 +474,7 @@ describe('ContextJump — seat guards', () => {
   test('a non-string or empty message id renders nothing', async () => {
     for (const messageId of [undefined, '', 42]) {
       const m = await mount(h(Jump, { messageId }))
-      assert.equal(queryAll(m.container, 'button').length, 0)
+      assertElementCount(m.container, 'button', 0)
       await m.unmount()
     }
   })
@@ -552,9 +486,9 @@ describe('ContextJump — seat guards', () => {
     }
     const m = await mount(h(Jump, { messageId: 'msg-4', sessionId: SESSION }))
     await m.update(h(Jump, { messageId: 'msg-4', sessionId: SESSION, useChat: useChatSeat }))
-    assert.ok(query(m.container, 'button.lc-jump') !== null)
+    assertElementExists(m.container, 'button.lc-jump')
     await m.update(h(Jump, { messageId: 'msg-4', sessionId: SESSION }))
-    assert.ok(query(m.container, 'button.lc-jump') !== null)
+    assertElementExists(m.container, 'button.lc-jump')
     await m.unmount()
   })
 
@@ -671,9 +605,9 @@ describe('ContextJump — hidden panel entry', () => {
     settings.set('defaultPlacement', 'hide')
     const HiddenJump = makeContextJumpButton(asClientCtx(new TestClientCtx()), kit, settings)
     const m = await mount(h(HiddenJump, { messageId: 'msg-4' }))
-    assert.equal(queryAll(m.container, 'button').length, 0, 'no Context surface is left to jump to')
+    assertElementCount(m.container, 'button', 0, 'no Context surface is left to jump to')
     await act(async () => { settings.set('defaultPlacement', 'all') })
-    assert.equal(queryAll(m.container, 'button').length, 1, 'the jump follows the entry live')
+    assertElementCount(m.container, 'button', 1, 'the jump follows the entry live')
     await m.unmount()
   })
 })

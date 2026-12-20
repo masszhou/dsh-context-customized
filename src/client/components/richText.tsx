@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type RefObject } from 'react'
-import { JsonTree, MarkdownText, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { JsonTreeLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactElement, type RefObject } from 'react'
+import { JsonTree, MarkdownText, writeClipboard, type JsonTreeLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import { IconCheck, IconChevronDown, IconChevronUp, IconClose, IconCopy, IconSearch } from '../primitives'
 import type { ViewKit } from '../viewkit'
 import { ClearableInput, isBareEscape } from './clearableInput'
@@ -17,7 +16,7 @@ const Markdown = MarkdownText as (props: { text: string; labels?: MarkdownChrome
 
 export function jsonOf(text: string): object | unknown[] | null {
   const s = text.trim()
-  if (s[0] !== '{' && s[0] !== '[') return null
+  if (!s.startsWith('{') && !s.startsWith('[')) return null
   try {
     return JSON.parse(s) as object
   } catch {
@@ -60,22 +59,30 @@ export interface RichFind {
 const FIND_DEBOUNCE_MS = 150
 const FIND_MAX_MATCHES = 500
 
+export const NO_RESTORE = (): void => {}
+export const MARKDOWN_SEARCH_SKIP = '[data-code-block-banner], .sr-only'
+
 interface FindMarks {
   count: number
   capped: boolean
-  restore: () => void
+  restore: (changed?: ReadonlySet<Node>) => void
 }
 
-function textNodesOf(root: HTMLElement): Text[] {
+function textNodesOf(root: HTMLElement, skip?: string): Text[] {
   const nodes: Text[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) nodes.push(node as Text)
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const text = node as Text
+    if (skip !== undefined && text.parentElement?.closest(skip) !== null) continue
+    nodes.push(text)
+  }
   return nodes
 }
 
-function markMatches(root: HTMLElement, query: string, active: number): FindMarks {
+export function markMatches(root: HTMLElement, query: string, active: number, skip?: string, scroll = true): FindMarks {
   const needle = query.toLowerCase()
-  const nodes = textNodesOf(root)
+  if (needle === '') return { count: 0, capped: false, restore: NO_RESTORE }
+  const nodes = textNodesOf(root, skip)
   const starts: number[] = []
   const ends: number[] = []
   let text = ''
@@ -84,14 +91,27 @@ function markMatches(root: HTMLElement, query: string, active: number): FindMark
     text += node.data
     ends.push(text.length)
   }
-  const lower = text.toLowerCase()
+  let lower = ''
+  const lowerStarts: number[] = []
+  const lowerEnds: number[] = []
+  let offset = 0
+  for (const char of text) {
+    const folded = char.toLowerCase()
+    for (let index = 0; index < folded.length; index += 1) {
+      lowerStarts.push(offset)
+      lowerEnds.push(offset + char.length)
+    }
+    lower += folded
+    offset += char.length
+  }
   const ranges: { from: number; to: number }[] = []
   for (let at = lower.indexOf(needle); at !== -1 && ranges.length <= FIND_MAX_MATCHES; at = lower.indexOf(needle, at + needle.length)) {
-    ranges.push({ from: at, to: at + needle.length })
+    ranges.push({ from: lowerStarts[at], to: lowerEnds[at + needle.length - 1] })
   }
   const capped = ranges.length > FIND_MAX_MATCHES
   if (capped) ranges.pop()
   const full = new Map<Text, string>()
+  const expected = new Map<Text, string>()
   const created: Node[] = []
   const groups: HTMLElement[][] = []
   for (let index = ranges.length - 1; index >= 0; index--) {
@@ -113,20 +133,96 @@ function markMatches(root: HTMLElement, query: string, active: number): FindMark
     }
     groups[index] = group
   }
+  for (const node of full.keys()) expected.set(node, node.data)
   const on = Math.min(active, ranges.length - 1)
   if (on >= 0) {
     const group = groups[on]
     for (const mark of group) mark.classList.add('lc-find-mark-on')
-    scrollIntoViewIfPossible(group[0], { block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+    if (scroll) scrollIntoViewIfPossible(group[0], { block: 'nearest', inline: 'nearest', behavior: 'smooth' })
   }
   return {
     count: ranges.length,
     capped,
-    restore: () => {
-      for (const [node, data] of full) node.data = data
+    restore: (changed) => {
+      for (const [node, data] of full) {
+        if (changed?.has(node) === true) continue
+        if (!node.isConnected || expected.get(node) !== node.data) continue
+        node.data = data
+      }
       for (const c of created) c.parentNode?.removeChild(c)
     },
   }
+}
+
+export function clampActive(active: number, count: number): number {
+  return count === 0 ? 0 : Math.min(active, count - 1)
+}
+
+export function stepMatch(active: number, count: number, delta: number): number {
+  return count === 0 ? 0 : (clampActive(active, count) + delta + count) % count
+}
+
+function RestoreMarksGate({ restoreRef, deps }: {
+  restoreRef: MutableRefObject<() => void>
+  deps: readonly unknown[]
+}): null {
+  useLayoutEffect(() => () => {
+    const restore = restoreRef.current
+    restoreRef.current = NO_RESTORE
+    restore()
+  }, deps)
+  return null
+}
+
+export interface MarkSessionOptions {
+  rootRef: RefObject<HTMLElement>
+  needle: string
+  active: number
+  skip?: string
+  deps: readonly unknown[]
+  onFound: (count: number, capped: boolean) => void
+  restoreOnCleanup: boolean
+}
+
+export function useMarkSession(options: MarkSessionOptions): ReactElement {
+  const { rootRef, needle, active, skip, deps, onFound, restoreOnCleanup } = options
+  const restoreRef = useRef<() => void>(NO_RESTORE)
+  const onFoundRef = useRef(onFound)
+  onFoundRef.current = onFound
+  const effectDeps = [...deps, rootRef, needle, active, skip, restoreOnCleanup]
+  useLayoutEffect(() => {
+    if (needle === '') {
+      restoreRef.current = NO_RESTORE
+      onFoundRef.current(0, false)
+      return
+    }
+    const root = rootRef.current
+    /* v8 ignore next 1 */
+    if (root === null) return
+    let current = markMatches(root, needle, active, skip, true)
+    restoreRef.current = current.restore
+    onFoundRef.current(current.count, current.capped)
+    const observer = new MutationObserver((records) => {
+      const changed = new Set<Node>(records.map(record => record.target))
+      const old = current
+      restoreRef.current = NO_RESTORE
+      old.restore(changed)
+      current = markMatches(root, needle, active, skip, false)
+      restoreRef.current = current.restore
+      onFoundRef.current(current.count, current.capped)
+      observer.takeRecords()
+    })
+    observer.observe(root, { subtree: true, childList: true, characterData: true })
+    return () => {
+      observer.disconnect()
+      if (restoreOnCleanup) {
+        const restore = restoreRef.current
+        restoreRef.current = NO_RESTORE
+        restore()
+      }
+    }
+  }, effectDeps)
+  return <RestoreMarksGate restoreRef={restoreRef} deps={effectDeps} />
 }
 
 export function makeRichText(kit: ViewKit): RichKit {
@@ -145,7 +241,7 @@ export function makeRichText(kit: ViewKit): RichKit {
     const seg = (m: RichMode, label: string, tip: string) => (
       <button
         type="button"
-        className={'lc-gran-btn' + (props.mode === m ? ' lc-gran-on' : '')}
+        className={`lc-gran-btn${props.mode === m ? ' lc-gran-on' : ''}`}
         aria-pressed={props.mode === m}
         title={tip}
         onClick={() => { props.onPick(m) }}
@@ -177,19 +273,28 @@ export function makeRichText(kit: ViewKit): RichKit {
 
   function RichCopy(props: { text: string }): ReactElement {
     const [copied, setCopied] = useState(false)
+    const timer = useRef(0)
+    const alive = useRef(true)
+    useEffect(() => {
+      alive.current = true
+      return () => {
+        alive.current = false
+        window.clearTimeout(timer.current)
+      }
+    }, [])
     const onCopy = useCallback(() => {
       if (copied) return
       void writeClipboard(props.text).then((ok) => {
-        if (!ok) return
+        if (!ok || !alive.current) return
         setCopied(true)
-        window.setTimeout(() => { setCopied(false) }, 1200)
+        timer.current = window.setTimeout(() => { setCopied(false) }, 1200)
       })
     }, [copied, props.text])
     const label = copied ? t('rich.copied') : t('rich.copy')
     return (
       <button
         type="button"
-        className={'lc-rich-copy' + (copied ? ' lc-rich-copy-on' : '')}
+        className={`lc-rich-copy${copied ? ' lc-rich-copy-on' : ''}`}
         title={label}
         aria-label={label}
         onClick={onCopy}
@@ -270,22 +375,26 @@ export function makeRichText(kit: ViewKit): RichKit {
       if (open) inputRef.current?.focus()
     }, [open])
 
-    useLayoutEffect(() => {
-      const root = bodyRef.current
-      if (!open || needle === '' || root === null) {
-        setCount(0)
-        setCapped(false)
-        return
-      }
-      const found = markMatches(root, needle, active)
-      setCount(found.count)
-      setCapped(found.capped)
-      if (active >= found.count) setActive(found.count > 0 ? found.count - 1 : 0)
-      return () => { found.restore() }
-    }, [open, needle, active, text, mode])
+    const onFound = useCallback((nextCount: number, nextCapped: boolean): void => {
+      setCount(prev => (prev === nextCount ? prev : nextCount))
+      setCapped(prev => (prev === nextCapped ? prev : nextCapped))
+      setActive((current) => {
+        const next = clampActive(current, nextCount)
+        return current === next ? current : next
+      })
+    }, [])
+    useMarkSession({
+      rootRef: bodyRef,
+      needle: open ? needle : '',
+      active,
+      skip: MARKDOWN_SEARCH_SKIP,
+      deps: [text, mode],
+      onFound,
+      restoreOnCleanup: true,
+    })
 
     const step = useCallback((delta: number) => {
-      setActive(a => (count > 0 ? (a + delta + count) % count : 0))
+      setActive(a => stepMatch(a, count, delta))
     }, [count])
     const onKey = useCallback((ev: ReactKeyboardEvent<HTMLInputElement>) => {
       if (ev.key === 'Enter') { ev.preventDefault(); step(ev.shiftKey ? -1 : 1) }
@@ -306,7 +415,7 @@ export function makeRichText(kit: ViewKit): RichKit {
     const button = (
       <button
         type="button"
-        className={'lc-find-btn' + (open ? ' lc-find-btn-on' : '')}
+        className={`lc-find-btn${open ? ' lc-find-btn-on' : ''}`}
         title={findLabel}
         aria-label={findLabel}
         onClick={() => { setOpen(o => !o) }}
@@ -324,14 +433,14 @@ export function makeRichText(kit: ViewKit): RichKit {
           onKeyDown={onKey}
         />
         {needle !== '' ? (
-          <span className="lc-find-count">{String(count > 0 ? active + 1 : 0) + '/' + String(count) + (capped ? '+' : '')}</span>
+          <span className="lc-find-count">{`${String(count > 0 ? active + 1 : 0)}/${String(count)}${capped ? '+' : ''}`}</span>
         ) : null}
         {iconBtn(t('rich.findPrev'), <IconChevronUp size={13} />, () => { step(-1) }, count === 0)}
         {iconBtn(t('rich.findNext'), <IconChevronDown size={13} />, () => { step(1) }, count === 0)}
         {iconBtn(t('rich.findClose'), <IconClose size={13} />, () => { setOpen(false) })}
       </div>
     )
-    return { button, bar, bodyKey: text, bodyRef }
+    return { button, bar, bodyKey: `${mode}:${text}`, bodyRef }
   }
 
   function useRichView(text: string, allowJson = true): RichView {

@@ -15,8 +15,8 @@ import type {
 import type { BackfillHandle } from './backfill'
 import { optionalNumOf } from './overviewDecode'
 import type { CostSource } from './cost'
-import type { CachedSnapshotFace, SessionQueryFace, SnapshotProjectionsFace } from './faces'
-import { createOverviewCache, identityKey, type CachedSession, type DurableIdentity, type OverviewCache } from './overviewCache'
+import { cachedFaceOf, type SessionQueryFace, type SnapshotProjectionsFace } from './faces'
+import { createOverviewCache, identityKey, statHostOf, type CachedSession, type DurableIdentity, type OverviewCache, type StatHost, type StatSource } from './overviewCache'
 import {
   buildRows,
   revisionOf,
@@ -179,25 +179,31 @@ interface FeedView {
   workspace: WorkspaceState
   coverage: BackfillCoverage
   filters: Filters
+  now: number
+}
+
+function redBoxFiltersOf(filters: Filters): Filters {
+  return { ...filters, coverage: 'all', group: null, query: '', pick: null }
 }
 
 function valueOf(parsed: ParsedRequest, revision: string, cost: CostSource, data: FeedView): OverviewValue {
   const pricingReady = cost.ready()
   if (parsed.part === 'summary') {
+    const redFilters = redBoxFiltersOf(data.filters)
     return {
       revision,
       pricingReady,
-      summary: summaryOf(data.allRows, data.rows, data.filters, cost, data.coverage),
+      summary: summaryOf(data.allRows, data.allRows.filter(row => matches(row, redFilters)), redFilters, cost, data.coverage, data.now),
     }
   }
   if (parsed.part === 'days') {
-    return { revision, pricingReady, days: daysOf(data.allRows, data.filters.coverage, cost) }
+    return { revision, pricingReady, days: daysOf(data.allRows, cost), today: dayKeyOf(data.now) }
   }
   if (parsed.part === 'tally') {
-    return { revision, pricingReady, tally: { field: parsed.tally, stats: tallyStatsOf(data.rows, data.filters, parsed.tally) } }
+    return { revision, pricingReady, tally: { field: parsed.tally, stats: tallyStatsOf(data.allRows, parsed.tally) } }
   }
   if (parsed.part === 'projects') {
-    return { revision, pricingReady, projects: projectStatsOf(data.rows, data.filters) }
+    return { revision, pricingReady, projects: projectStatsOf(data.allRows) }
   }
   const sorted = sortOf(data.rows, parsed.sort)
   const paged = pageOf(sorted, parsed.page)
@@ -305,7 +311,7 @@ export function watchOverviewRoute(
   }
   const withMaterializeLock = <T>(task: () => Promise<T>): Promise<T> => {
     const run = materializeTail.then(task, task)
-    materializeTail = run.then(() => undefined, () => undefined)
+    materializeTail = run.then(() => {}, () => {})
     return run
   }
   ctx.effect(() => dispose)
@@ -316,16 +322,11 @@ export function watchOverviewRoute(
     label: 'dsh-context: overview route',
     handler: (c) => {
       const query = c.get('sessionQuery') as SessionQueryFace
-      const cacheFace = c.get('sessionProjectionCache') as CachedSnapshotFace
+      const cacheFace = cachedFaceOf(c.get('sessionProjectionCache'), c.get('sessionProjections'))
       const projections = c.get('sessionProjections') as SnapshotProjectionsFace
       const sessions = c.get('sessions') as { get?(id: string): unknown }
       const listSessions = query.listSessions.bind(query)
       const getSession = typeof sessions.get === 'function' ? sessions.get.bind(sessions) : undefined
-      const statOf = (): ((id: string) => Promise<unknown>) | undefined => {
-        const persistence = asRecord(c.get('sessionPersistence'))
-        if (persistence === null || typeof persistence.stat !== 'function') return undefined
-        return (persistence.stat as (id: string) => Promise<unknown>).bind(persistence)
-      }
       const awaitScan = (): Promise<ScanResult> => scanWindow.read(async () => {
         const listed: unknown = await listSessions()
         const entries = scanEntriesOf(listed, getSession)
@@ -339,17 +340,17 @@ export function watchOverviewRoute(
       const syncIdentities = async (
         coldIds: ReadonlySet<string>,
         refresh: boolean,
-        persistentStat: (id: string) => Promise<unknown>,
+        host: StatSource,
       ): Promise<Set<string>> => {
         const dirty = new Set<string>()
         if (!identitiesReady) {
-          const loaded = await cacheOf().load(coldIds)
+          const loaded = await cacheOf().load(coldIds, undefined, host)
           identities = loaded.identities
           identitiesReady = true
           warm = loaded.sessions
           for (const id of loaded.rebuild) dirty.add(id)
         } else if (refresh) {
-          const refreshed = await cacheOf().refresh(coldIds, identities)
+          const refreshed = await cacheOf().refresh(coldIds, identities, host)
           const next = new Map<string, DurableIdentity | null>()
           for (const id of coldIds) {
             const known = refreshed.identities.get(id)
@@ -365,7 +366,7 @@ export function watchOverviewRoute(
         }
         if (missing.length > 0) {
           if (missing.length <= INLINE_CAPTURE_MAX) {
-            const captured = await cacheOf().capture(missing, { stat: persistentStat })
+            const captured = await cacheOf().capture(missing, host)
             for (const id of missing) {
               identities.set(id, captured.get(id) ?? null)
               dirty.add(id)
@@ -375,7 +376,7 @@ export function watchOverviewRoute(
               identities.set(id, null)
               dirty.add(id)
             }
-            captureInBackground(missing, coldIds, persistentStat)
+            captureInBackground(missing, coldIds, host)
           }
         }
         return dirty
@@ -411,7 +412,7 @@ export function watchOverviewRoute(
       const captureInBackground = (
         ids: readonly string[],
         coldIds: ReadonlySet<string>,
-        persistentStat: (id: string) => Promise<unknown>,
+        host: StatHost,
       ): void => {
         /* v8 ignore next 1 */
         if (captureInflight) return
@@ -419,7 +420,7 @@ export function watchOverviewRoute(
         const runCapture = (): void => {
           void (async () => {
             try {
-              const captured = await cacheOf().capture(ids, { stat: persistentStat })
+              const captured = await cacheOf().capture(ids, host)
               for (const id of ids) identities.set(id, captured.get(id) ?? null)
               if (!await saveCache(coldIds, false)) backfill.request()
             } catch {
@@ -432,6 +433,7 @@ export function watchOverviewRoute(
         const waitForBackfill = (): void => {
           const coverage = backfill.coverage()
           if (disposed) return
+          // oxlint-disable-next-line sonarjs/no-collapsible-if
           if (coverage.running || !coverage.complete) {
             /* v8 ignore next 1 */
             if (Date.now() - startedAt < CAPTURE_MAX_WAIT_MS) {
@@ -449,26 +451,31 @@ export function watchOverviewRoute(
         const entries = scanned.entries
         const coldIds = scanned.coldIds
         const workspace = workspaceOf(c)
-        const persistentStat = statOf()
-        const identityMode = persistentStat !== undefined
+        const host = statHostOf(c.get('sessionPersistence'))
+        const identityMode = host !== undefined
         const journalMode = identityMode && typeof backfill.foldedSince === 'function'
         const dirty = identityMode
-          ? await syncIdentities(coldIds, !scanned.identitiesSynced, persistentStat)
+          ? await syncIdentities(coldIds, !scanned.identitiesSynced, host)
           : new Set<string>()
         if (identityMode) scanned.identitiesSynced = true
-        const workerFolded: string[] = []
+        const cachedFolded: string[] = []
         if (journalMode) {
           const folded = backfill.foldedSince(foldMarker)
           foldMarker = folded.version
           if (folded.ids === null) {
             for (const id of coldIds) dirty.add(id)
-            workerFolded.push(...coldIds)
+            cachedFolded.push(...coldIds)
           } else {
             for (const id of folded.ids) {
               if (coldIds.has(id)) dirty.add(id)
             }
           }
-          if (folded.workerIds !== null) workerFolded.push(...folded.workerIds)
+          if (folded.cachedIds !== null) cachedFolded.push(...folded.cachedIds)
+          const pending = cachedFolded.filter(id => coldIds.has(id) && identities.get(id) === null)
+          if (pending.length > 0) {
+            const captured = await cacheOf().capture(pending, host)
+            for (const [id, identity] of captured) identities.set(id, identity)
+          }
         }
         if (dirty.size > 0) foldEpoch++
         const backfillVersion = backfill.version()
@@ -487,7 +494,7 @@ export function watchOverviewRoute(
         if (feed.revision !== revision) feed.served.clear()
         const now = Math.floor(Date.now() / 60_000) * 60_000
         const filters = filtersOf(parsed, now)
-        const timeKey = dayKeyOf(filters.window.start) ?? ''
+        const timeKey = parsed.part === 'days' ? dayKeyOf(now) ?? '' : dayKeyOf(filters.window.start) ?? ''
         const requestKey = requestKeyOf(parsed, timeKey)
         if (dirty.size === 0 && feed.rowsRevision === expectedRowsRevision && parsed.revision !== undefined
           && parsed.revision === revision && servedOf(feed, requestKey)) {
@@ -504,7 +511,7 @@ export function watchOverviewRoute(
             sessionsReady = true
           }
           for (const id of dirty) feed.sessions.delete(id)
-          const missing = workerFolded.filter(id => coldIds.has(id) && !feed.sessions.has(id))
+          const missing = cachedFolded.filter(id => coldIds.has(id) && !feed.sessions.has(id))
           if (missing.length > 0) {
             const reloaded = await loadColdSessions(new Set(missing))
             for (const [id, session] of reloaded) feed.sessions.set(id, session)
@@ -542,6 +549,7 @@ export function watchOverviewRoute(
           workspace,
           coverage: backfill.coverage(),
           filters,
+          now,
         })
         feed.revision = revision
         rememberServed(feed, requestKey, servedKeysMax)
@@ -589,9 +597,7 @@ export function watchOverviewRoute(
       }
     },
   })
-  return Object.assign(dispose, {
-    warm: (): Promise<void> => warmHandler?.() ?? Promise.resolve(),
-  })
+  return Object.assign(dispose, { warm: (): Promise<void> => warmHandler?.() ?? Promise.resolve() })
 }
 
 function requestKeyOf(parsed: ParsedRequest, timeKey: string): string {

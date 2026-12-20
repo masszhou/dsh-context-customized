@@ -21,12 +21,7 @@ function op(
 ): { node: SurfaceNode; conv: ConversationNodeLike } {
   return {
     node: { seq, cat: 'tool', tokens: 5, tool, time: T0 + seq, ...extra },
-    conv: {
-      kind: 'tool',
-      seq,
-      call: args !== null ? { name: tool, argsRaw: JSON.stringify(args) } : null,
-      ...convExtra,
-    },
+    conv: { kind: 'tool', seq, call: args !== null ? { name: tool, argsRaw: JSON.stringify(args) } : null, ...convExtra },
   }
 }
 
@@ -116,14 +111,7 @@ describe('activityOf', () => {
     assert.equal(a.entries[0].form, 'text')
     assert.equal(a.entries[0].ops[0].detail, undefined)
 
-    assert.deepEqual(a.totals, {
-      read: { files: 1, ops: 2 },
-      write: { files: 2, ops: 2 },
-      search: { files: 2, ops: 2 },
-      image: { files: 0, ops: 0 },
-      added: 4,
-      removed: 3,
-    })
+    assert.deepEqual(a.totals, { read: { files: 1, ops: 2 }, write: { files: 2, ops: 2 }, search: { files: 2, ops: 2 }, image: { files: 0, ops: 0 }, added: 4, removed: 3 })
   })
 
   test('flags multimodal reads and directory targets, and totals image ops', () => {
@@ -166,7 +154,7 @@ describe('activityOf', () => {
         { seq: 3, cat: 'tool', tokens: 5 },
         { seq: 4, cat: 'tool', tokens: 5, tool: 'todo_write' },
       ],
-      () => undefined,
+      () => {},
       null,
     )
     assert.equal(a.entries.length, 0)
@@ -193,7 +181,7 @@ describe('activityOf', () => {
         { seq: 3, cat: 'tool', tokens: 5, tool: 'read', time: T0 },
         { seq: 5, cat: 'tool', tokens: 5, tool: 'run_code', time: T0 },
       ],
-      () => undefined,
+      () => {},
       null,
     )
     assert.deepEqual(lost.entries, [])
@@ -322,7 +310,7 @@ describe('activityOf — str_replace_editor', () => {
       op(13, 'str_replace_editor', { command: 'str_replace', path: '/a.py' }),
       op(15, 'str_replace_editor', { path: '/b.py' }),
     ])
-    assert.ok(stringless.entries.every(e => e.writes === 1 && e.added === 0 && e.removed === 0), 'a stringless call rows as a zero-delta write')
+    assert.deepEqual(stringless.entries.map(e => [e.writes, e.added, e.removed]), [[1, 0, 0], [1, 0, 0]], 'a stringless call rows as a zero-delta write')
   })
 })
 
@@ -351,14 +339,7 @@ describe('activityOf — nested Code-Mode (PTC) calls', () => {
     const minimal = file.ops.find(o => o.seq === 27)
     assert.equal(minimal?.time, undefined)
     assert.equal(minimal?.err, false)
-    assert.deepEqual(a.totals, {
-      read: { files: 1, ops: 2 },
-      write: { files: 2, ops: 2 },
-      search: { files: 1, ops: 1 },
-      image: { files: 0, ops: 0 },
-      added: 3,
-      removed: 2,
-    })
+    assert.deepEqual(a.totals, { read: { files: 1, ops: 2 }, write: { files: 2, ops: 2 }, search: { files: 1, ops: 1 }, image: { files: 0, ops: 0 }, added: 3, removed: 2 })
 
     const b = run([op(30, 'run_code', null, {}, { subCalls: [
       sub(20, 'grep', { pattern: 'needle', path: '/src' }),
@@ -471,9 +452,7 @@ describe('activityOf — search meta attribution', () => {
       op(10, 'grep', { pattern: 'needle', include: '*.ts' }, {}, {
         meta: { shape: 'matches', truncated: false, total: 1, files: [{ path: '/a.ts', matches: [{ lineNumber: 1, line: 'x' }] }] },
       }),
-      op(12, 'glob', { pattern: '**/*.md' }, {}, {
-        meta: { shape: 'paths', truncated: false, total: 2, paths: ['/r.md', '/o.md'] },
-      }),
+      op(12, 'glob', { pattern: '**/*.md' }, {}, { meta: { shape: 'paths', truncated: false, total: 2, paths: ['/r.md', '/o.md'] } }),
     ])
     assert.deepEqual(a.entries.map(e => e.path), ['**/*.md', '/r.md', '/o.md', 'needle', '/a.ts'])
     const byPath = new Map(a.entries.map(e => [e.path, e]))
@@ -508,9 +487,7 @@ describe('activityOf — search meta attribution', () => {
   })
 
   test('meta attribution survives an aged-out call head — no args, no pattern detail', () => {
-    const a = run([op(10, 'grep', null, {}, {
-      meta: { shape: 'paths', truncated: false, total: 1, paths: ['/only.md'] },
-    })])
+    const a = run([op(10, 'grep', null, {}, { meta: { shape: 'paths', truncated: false, total: 1, paths: ['/only.md'] } })])
     assert.deepEqual(a.entries.map(e => e.path), ['/only.md'])
     assert.equal(a.entries[0].ops[0].detail, undefined)
   })
@@ -577,7 +554,7 @@ describe('glyphOf', () => {
       ['data.parquet', '📄', 'files.form.text'],
       ['.foo', '📄', 'files.form.text'],
     ]
-    for (const [base, glyph, tip] of cases) assert.deepEqual(glyphOf('/x/' + base, 'text'), { glyph, tip }, base)
+    for (const [base, glyph, tip] of cases) assert.deepEqual(glyphOf(`/x/${base}`, 'text'), { glyph, tip }, base)
   })
 
   test('code files render letter badges over their language color, with readable text', () => {
@@ -610,7 +587,7 @@ describe('glyphOf', () => {
       ['schema.sql', 'SQL', '#e38c00', 'files.glyph.database'],
     ]
     for (const [base, glyph, color, tip] of cases) {
-      const g = glyphOf('/x/' + base, 'text')
+      const g = glyphOf(`/x/${base}`, 'text')
       assert.equal(g.glyph, glyph, base)
       assert.equal(g.tip, tip, base)
       assert.equal(g.color, color, base)
@@ -626,7 +603,7 @@ describe('glyphOf', () => {
 
   test('near-miss names do not trip the test-file rule', () => {
     for (const base of ['latest.ts', 'contest.py', 'attest.json']) {
-      const g = glyphOf('/x/' + base, 'text')
+      const g = glyphOf(`/x/${base}`, 'text')
       assert.notEqual(g.tip, 'files.glyph.tests', base)
     }
   })
@@ -636,10 +613,10 @@ describe('displayPathOf', () => {
   const ws = '/Users/bw/dev/dsh-context'
 
   test('workspace paths display dot-relative, with the workspace root itself as .', () => {
-    assert.equal(displayPathOf(ws + '/src/client/a.ts', ws), './src/client/a.ts')
+    assert.equal(displayPathOf(`${ws}/src/client/a.ts`, ws), './src/client/a.ts')
     assert.equal(displayPathOf(ws, ws), '.')
-    assert.equal(displayPathOf(ws + '/', ws), '.')
-    assert.equal(displayPathOf(ws + '/./a.ts', ws), './a.ts')
+    assert.equal(displayPathOf(`${ws}/`, ws), '.')
+    assert.equal(displayPathOf(`${ws}/./a.ts`, ws), './a.ts')
     assert.equal(displayPathOf('tests/client/a.spec.ts', ws), './tests/client/a.spec.ts')
     assert.equal(displayPathOf('./tests/a.ts', ws), './tests/a.ts')
     assert.equal(displayPathOf('/repo/./a.ts', '/repo'), './a.ts')
@@ -658,21 +635,21 @@ describe('displayPathOf', () => {
   test('outside-workspace and already-relative paths keep their spelling', () => {
     assert.equal(displayPathOf('/etc/hosts', ws), '/etc/hosts')
     assert.equal(displayPathOf('/a\\b', undefined), '/a\\b')
-    assert.equal(displayPathOf(ws + '-sibling/a.ts', ws), ws + '-sibling/a.ts')
+    assert.equal(displayPathOf(`${ws}-sibling/a.ts`, ws), `${ws}-sibling/a.ts`)
     assert.equal(displayPathOf('C:\\repo\\a.ts', ws), 'C:\\repo\\a.ts')
     assert.equal(displayPathOf('/etc/hosts', 'C:\\repo'), '/etc/hosts')
     assert.equal(displayPathOf('needle', ws), './needle')
-    assert.equal(displayPathOf(ws + '/a.ts', undefined), ws + '/a.ts')
+    assert.equal(displayPathOf(`${ws}/a.ts`, undefined), `${ws}/a.ts`)
     assert.equal(displayPathOf('needle', undefined), './needle')
     assert.equal(displayPathOf('./needle', undefined), './needle')
   })
 
   test('Windows roots abbreviate to . with native separators, on either path style or casing', () => {
     const win = 'C:\\Users\\bw\\dev\\dsh-context'
-    assert.equal(displayPathOf(win + '\\src\\client\\a.ts', win), '.\\src\\client\\a.ts')
-    assert.equal(displayPathOf(win + '\\src\\client\\a.ts', win + '\\'), '.\\src\\client\\a.ts')
+    assert.equal(displayPathOf(`${win}\\src\\client\\a.ts`, win), '.\\src\\client\\a.ts')
+    assert.equal(displayPathOf(`${win}\\src\\client\\a.ts`, `${win}\\`), '.\\src\\client\\a.ts')
     assert.equal(displayPathOf(win, win), '.')
-    assert.equal(displayPathOf(win + '\\', win), '.')
+    assert.equal(displayPathOf(`${win}\\`, win), '.')
     assert.equal(displayPathOf('c:/users/BW/dev/dsh-context/src/a.ts', win), '.\\src\\a.ts')
     assert.equal(displayPathOf('src\\client\\a.ts', win), '.\\src\\client\\a.ts')
     assert.equal(displayPathOf('src/client/a.ts', win), '.\\src\\client\\a.ts')
@@ -681,7 +658,7 @@ describe('displayPathOf', () => {
     assert.equal(displayPathOf('C:\\repo\\\\a.ts', 'C:\\repo'), '.\\a.ts')
     assert.equal(displayPathOf('C:\\repo\\a\\\\b.ts', 'C:\\repo'), '.\\a\\b.ts')
     assert.equal(displayPathOf('C:\\repo\\\\', 'C:\\repo'), '.')
-    assert.equal(displayPathOf(win + '-sibling\\a.ts', win), win + '-sibling\\a.ts')
+    assert.equal(displayPathOf(`${win}-sibling\\a.ts`, win), `${win}-sibling\\a.ts`)
     assert.equal(displayPathOf('D:\\other\\a.ts', win), 'D:\\other\\a.ts')
     assert.equal(displayPathOf('C:\\repo\\a.ts', undefined), 'C:\\repo\\a.ts')
     assert.equal(displayPathOf('\\\\server\\share\\dir\\a.ts', '\\\\server\\share'), '.\\dir\\a.ts')
@@ -710,8 +687,8 @@ describe('absPathOf', () => {
   test('absolute paths stay; relative paths resolve against the workspace root', () => {
     const ws = '/Users/bw/dev/dsh-context'
     assert.equal(absPathOf('/etc/hosts', ws), '/etc/hosts')
-    assert.equal(absPathOf('src/a.ts', ws), ws + '/src/a.ts')
-    assert.equal(absPathOf('src/a.ts', ws + '/'), ws + '/src/a.ts')
+    assert.equal(absPathOf('src/a.ts', ws), `${ws}/src/a.ts`)
+    assert.equal(absPathOf('src/a.ts', `${ws}/`), `${ws}/src/a.ts`)
     assert.equal(absPathOf('src/a.ts', undefined), undefined)
     assert.equal(absPathOf('src/a.ts', ''), undefined)
     assert.equal(absPathOf('./src/a.ts', ws), undefined)
@@ -733,26 +710,11 @@ describe('absPathOf', () => {
 describe('previewAddressOf', () => {
   test('a real file becomes its session-scoped resource address, workspace-relative inside the root', () => {
     const ws = '/repo'
-    assert.equal(
-      previewAddressOf('src/a.ts', 'text', undefined, 's1', ws),
-      'dsh-resource://file/session/s1/src/a.ts',
-    )
-    assert.equal(
-      previewAddressOf('/repo/src/a.ts', 'text', undefined, 's1', ws),
-      'dsh-resource://file/session/s1/src/a.ts',
-    )
-    assert.equal(
-      previewAddressOf('/etc/hosts', 'text', undefined, 's1', ws),
-      'dsh-resource://file/session/s1//etc/hosts',
-    )
-    assert.equal(
-      previewAddressOf('rel/b.md', 'text', undefined, 's1', undefined),
-      'dsh-resource://file/session/s1/rel/b.md',
-    )
-    assert.equal(
-      previewAddressOf('/shots/ui.png', 'image', undefined, 's1', ws),
-      'dsh-resource://file/session/s1//shots/ui.png',
-    )
+    assert.equal(previewAddressOf('src/a.ts', 'text', undefined, 's1', ws), 'dsh-resource://file/session/s1/src/a.ts')
+    assert.equal(previewAddressOf('/repo/src/a.ts', 'text', undefined, 's1', ws), 'dsh-resource://file/session/s1/src/a.ts')
+    assert.equal(previewAddressOf('/etc/hosts', 'text', undefined, 's1', ws), 'dsh-resource://file/session/s1//etc/hosts')
+    assert.equal(previewAddressOf('rel/b.md', 'text', undefined, 's1', undefined), 'dsh-resource://file/session/s1/rel/b.md')
+    assert.equal(previewAddressOf('/shots/ui.png', 'image', undefined, 's1', ws), 'dsh-resource://file/session/s1//shots/ui.png')
   })
 
   test('pattern rows, directory targets, and a missing session have no address', () => {
@@ -780,11 +742,7 @@ describe('activityOfOps — the fold-derived op log', () => {
       op({ seq: 4, path: 'c.ts', kind: 'search', tool: 'grep', hits: 7 }),
     ]
     const all = activityOfOps(ops, [], null)
-    assert.deepEqual(all.entries.map(e => [e.path, e.reads, e.writes, e.searches]), [
-      ['c.ts', 0, 0, 1],
-      ['a.ts', 1, 1, 0],
-      ['b.ts', 0, 1, 0],
-    ])
+    assert.deepEqual(all.entries.map(e => [e.path, e.reads, e.writes, e.searches]), [['c.ts', 0, 0, 1], ['a.ts', 1, 1, 0], ['b.ts', 0, 1, 0]])
     assert.deepEqual([all.totals.read.ops, all.totals.write.ops, all.totals.search.ops], [1, 2, 1])
     const a = all.entries[1]
     assert.deepEqual(a.ops.map(o => o.seq), [3, 1], 'ops newest first within the file')

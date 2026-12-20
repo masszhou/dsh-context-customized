@@ -15,7 +15,8 @@ import { buildTimelineHead } from '../../src/host/foldWire'
 import { applyTimeline, createTimelineState, type TimelineEvent } from '../../src/host/fold'
 import { type TimelineState } from '../../src/host/foldState'
 import { fakeCtx, type FakeCtx } from './helpers/ctx'
-import { assistantMessage, header, toolCall, toolResult, userMessage } from './helpers/events'
+import { appendRealEnvelopes, assistantMessage, header, toolCall, toolResult, userMessage } from './helpers/events'
+import { until } from './helpers/backfill'
 import { createFallbackActivityDefinition, createFallbackHeadersDefinition, createFallbackTimelineDefinition } from '../../src/host/fallback'
 import { isolatePluginHome, seedPriceBook } from './helpers/pluginHome'
 
@@ -37,34 +38,6 @@ async function bootWithHome(home: string) {
   return { ctx, fiber }
 }
 
-async function until<T>(read: () => T | undefined, message: string): Promise<T> {
-  for (let i = 0; i < 200; i++) {
-    const value = read()
-    if (value !== undefined) return value
-    await new Promise(resolve => setTimeout(resolve, 1))
-  }
-  assert.fail(message)
-}
-
-function appendRealEnvelopes(session: Session): void {
-  session.append('request/header', {
-    header: {
-      config: { model: 'deepseek-v4-flash', provider: 'deepseek' },
-    },
-    reason: 'initial',
-  })
-  session.append('user/message', {
-    content: [{ type: 'text', text: 'hi' }],
-    source: { kind: 'user' },
-  } as never, { surfaceOp: 'append' })
-  session.append('assistant/message', {
-    turn: 1,
-    step: 0,
-    message: { content: [{ type: 'text', text: 'hello' }] },
-    usage: { inputTokens: 10, outputTokens: 5 },
-  } as never, { surfaceOp: 'append' })
-}
-
 async function boot() {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
@@ -73,7 +46,9 @@ async function boot() {
   return { ctx, fiber }
 }
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('dsh-context host plugin', () => {
   test('mounts the facts route with the shared detail shadow', async () => {
@@ -119,12 +94,12 @@ describe('dsh-context host plugin', () => {
       listSessions: async () => [...ctx.sessions.list()].map(session => ({ header: session.header, live: true, persisted: true })),
     })
     ctx.provide('sessionProjectionCache', {
-      cachedSnapshot: () => undefined,
+      cachedSnapshot: () => {},
       coldSnapshot: () => ({ asOfSeq: -1, values: {} }),
       write: async () => {},
     })
     ctx.provide('sessionPersistence', {
-      stat: async () => undefined,
+      stat: async () => {},
       open: async (id: string) => ({
         header: { id, version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false },
         inheritedEventCount: 0,
@@ -147,7 +122,8 @@ describe('dsh-context host plugin', () => {
     const body = await response.json() as { ok: boolean; value: { summary?: { sessions: number; tokens: number; coverage: { complete: boolean } }; revision?: string } }
     assert.equal(body.ok, true)
     assert.equal(body.value.summary?.sessions, 1, 'the live session enters the hosted summary')
-    assert.equal(body.value.summary?.tokens !== undefined && body.value.summary.tokens >= 0, true)
+    const tokens = body.value.summary?.tokens
+    assert.ok(typeof tokens === 'number' && tokens >= 0, 'the hosted summary counts non-negative tokens')
     assert.equal(typeof body.value.revision, 'string')
     const unchanged = await route.fetch!(new Request('http://dsh.test/api/dsh-context/overview', {
       method: 'POST',
@@ -175,12 +151,12 @@ describe('dsh-context host plugin', () => {
       listSessions: async () => [{ header: { id: 'cold', version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false } }],
     })
     ctx.provide('sessionProjectionCache', {
-      cachedSnapshot: () => undefined,
+      cachedSnapshot: () => {},
       coldSnapshot: () => ({ asOfSeq: -1, values: {} }),
       write: async () => {},
     })
     ctx.provide('sessionPersistence', {
-      stat: async () => undefined,
+      stat: async () => {},
       open: async (id: string) => ({
         header: { id, version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false },
         inheritedEventCount: 0,
@@ -192,20 +168,20 @@ describe('dsh-context host plugin', () => {
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(plugin, noConfig)
     const backfill = await until(() => routes.get('/api/dsh-context/backfill'), 'backfill route mounted')
-    await backfill.fetch!(new Request('http://dsh.test/api/dsh-context/backfill', { method: 'POST', body: '{}' }))
-    await backfill.fetch!(new Request('http://dsh.test/api/dsh-context/backfill', { method: 'POST', body: '{}' }))
+    await backfill.fetch(new Request('http://dsh.test/api/dsh-context/backfill', { method: 'POST', body: '{}' }))
+    await backfill.fetch(new Request('http://dsh.test/api/dsh-context/backfill', { method: 'POST', body: '{}' }))
     await new Promise(resolve => setTimeout(resolve, 150))
     await ctx.fiber.dispose()
     const pending = new Context()
     pending.provide('connection', { fetch: { register: () => () => {} } })
     pending.provide('sessionQuery', { listSessions: async () => [] })
     pending.provide('sessionProjectionCache', {
-      cachedSnapshot: () => undefined,
+      cachedSnapshot: () => {},
       coldSnapshot: () => ({ asOfSeq: -1, values: {} }),
       write: async () => {},
     })
     pending.provide('sessionPersistence', {
-      stat: async () => undefined,
+      stat: async () => {},
       open: async (id: string) => ({
         header: { id, version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false },
         inheritedEventCount: 0,
@@ -261,11 +237,7 @@ describe('dsh-context host plugin', () => {
     const timeline = seen.filter(e => e.key === 'contextTimeline')
     assert.ok(timeline.length > 0, 'contextTimeline changes notified')
     const last = timeline.at(-1)?.value
-    assert.equal(
-      createContextTimelineDefinition({}, () => false).wire.viewSchema.safeParse(last).success,
-      true,
-      'the notified value is the validated wire view',
-    )
+    assert.equal(createContextTimelineDefinition({}, () => false).wire.viewSchema.safeParse(last).success, true, 'the notified value is the validated wire view')
     assert.ok(seen.some(e => e.key === 'contextHeaders'), 'contextHeaders changes notified')
   })
 
@@ -294,7 +266,7 @@ describe('dsh-context host plugin', () => {
     await ctx.plugin({
       name: 'my-agent-tools',
       apply(agentCtx) {
-        const toolsFace = (agentCtx as any).tools
+        const toolsFace = (agentCtx as unknown as { tools: { register(definition: unknown): () => void } }).tools
         toolsFace.register({ name: 'custom_dynamic_tool', description: 'd', parameters: { type: 'object' } })
       },
     })
@@ -361,8 +333,7 @@ describe('dsh-context host plugin', () => {
       message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }], source: { kind: 'tool', callId: 'c1' } },
     } as never, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
 
-    const timeline = ctx.sessionProjections.snapshot(session).values.contextTimeline
-    assert.ok(timeline !== undefined)
+    const timeline = ctx.sessionProjections.snapshot(session).values.contextTimeline!
     assert.equal(typeof timeline.detailRev, 'number', 'the split marker rides the slim head')
     assert.deepEqual(timeline.counts, { turns: 1, steps: 1, events: 0, injects: 0, compactions: 0, prunes: 0, modelSwitches: 0, skills: 0 })
     assert.equal(timeline.nodes.length, 0, 'the collections stay off the wire value')
@@ -370,7 +341,7 @@ describe('dsh-context host plugin', () => {
 
     assert.ok(routes.has('/api/dsh-context/attachment'), 'the attachment-location route registered beside the detail route')
     const route = routes.get('/api/dsh-context/detail')
-    assert.ok(route !== undefined && route.fetch !== undefined, 'the detail route registered')
+    assert.ok(route?.fetch !== undefined, 'the detail route registered')
     const response = await route.fetch(new Request('http://dsh.test/api/dsh-context/detail', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -393,8 +364,7 @@ describe('dsh-context host plugin', () => {
     const { ctx } = await boot()
     const session = ctx.sessions.create()
     appendRealEnvelopes(session)
-    const timeline = ctx.sessionProjections.snapshot(session).values.contextTimeline
-    assert.ok(timeline !== undefined)
+    const timeline = ctx.sessionProjections.snapshot(session).values.contextTimeline!
     assert.equal(timeline.detailRev, undefined, 'no channel, no split marker')
     assert.equal(timeline.nodes.length, 2, 'the collections ride the wire value as before')
   })
@@ -404,7 +374,7 @@ describe('dsh-context host plugin', () => {
     await ctx.plugin(SessionStore)
     const fiber = ctx.plugin(plugin, noConfig)
     const session = ctx.sessions.create()
-    assert.doesNotThrow(() => appendRealEnvelopes(session), 'an absent registry leaves the plugin inert')
+    assert.doesNotThrow(() => { appendRealEnvelopes(session) }, 'an absent registry leaves the plugin inert')
     assert.equal(ctx.get('sessionProjections'), undefined)
     assert.notEqual((fiber as unknown as { state: number }).state, 2, 'the fiber is not ACTIVE without its inject')
 
@@ -431,8 +401,7 @@ describe('the baseline gate', () => {
     assert.equal(timeline.nodes.length, 0, 'real appends leave no surface nodes')
     assert.equal(timeline.model, undefined, 'no model metadata either')
 
-    const headers = ctx.sessionProjections.snapshot(session).values.contextHeaders
-    assert.ok(headers !== undefined)
+    const headers = ctx.sessionProjections.snapshot(session).values.contextHeaders!
     assert.deepEqual(headers.headers, [], 'the header epoch is not folded either')
   })
 
@@ -475,15 +444,9 @@ describe('streamTimingOf', () => {
       chunk(1500, 'tool-call'),
       { type: 'tool-call-chunks', time0: 1510, index: 2, dt: [], id: 'c1', args: ['{}'] },
     ], 2000)
-    assert.deepEqual(timing.spans, [
-      { kind: 'reasoning', start: 1000, end: 1300 },
-      { kind: 'text', start: 1300, end: 1500 },
-      { kind: 'toolarg', start: 1500, end: 2000 },
-    ])
+    assert.deepEqual(timing.spans, [{ kind: 'reasoning', start: 1000, end: 1300 }, { kind: 'text', start: 1300, end: 1500 }, { kind: 'toolarg', start: 1500, end: 2000 }])
     assert.equal(timing.firstToken, 1010, 'the packed run supplies the token instant')
-    assert.deepEqual(streamTimingOf([chunk(500, 'text')], 900).spans, [
-      { kind: 'text', start: 500, end: 900 },
-    ], 'a single block owns the whole tail to endTime')
+    assert.deepEqual(streamTimingOf([chunk(500, 'text')], 900).spans, [{ kind: 'text', start: 500, end: 900 }], 'a single block owns the whole tail to endTime')
     assert.deepEqual(streamTimingOf([
       chunk(1000, 'reasoning'), chunk(1300, 'text'), chunk(1500, 'reasoning'),
     ], 2000).spans, [
@@ -511,10 +474,7 @@ describe('streamTimingOf', () => {
       { type: 'chunk', time: 'x', chunk: { type: 'block-start', blockType: 'text' } },
       chunk(1500, 'text'),
     ], 2000)
-    assert.deepEqual(timing.spans, [
-      { kind: 'reasoning', start: 1000, end: 1500 },
-      { kind: 'text', start: 1500, end: 2000 },
-    ])
+    assert.deepEqual(timing.spans, [{ kind: 'reasoning', start: 1000, end: 1500 }, { kind: 'text', start: 1500, end: 2000 }])
   })
 
   test('malformed records, hostile containers, no markers, and a non-finite endTime yield zero', () => {
@@ -523,8 +483,7 @@ describe('streamTimingOf', () => {
     assert.deepEqual(streamTimingOf([], 100), { spans: [] })
     assert.deepEqual(streamTimingOf([chunk(500, 'text')], Number.NaN), { spans: [] })
     assert.deepEqual(streamTimingOf([{ type: 'text-chunks', time0: 1, index: 0, dt: [], texts: ['a'] }], 100).spans, [])
-    assert.equal(streamTimingOf([{ type: 'chunk', time: 2, chunk: { type: 'text-delta', text: 'x' } }], Number.NaN).firstToken, 2,
-      'the token scan survives a non-finite endTime')
+    assert.equal(streamTimingOf([{ type: 'chunk', time: 2, chunk: { type: 'text-delta', text: 'x' } }], Number.NaN).firstToken, 2, 'the token scan survives a non-finite endTime')
     const hostile = streamTimingOf([
       null, 7, 'x',
       { type: 'chunk' },
@@ -542,21 +501,12 @@ describe('streamTimingOf', () => {
       { type: 'text-chunks', time0: 100, index: 0, dt: [], texts: ['a'] },
       { type: 'chunk', time: 500, chunk: { type: 'text-delta', text: 'later' } },
     ]), 100, 'the packed run answers before the later raw chunk is read')
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'chunk', time: 200, chunk: { type: 'text-delta', text: 'x' } },
-      { type: 'text-chunks', time0: 100, index: 0, dt: [], texts: ['a'] },
-    ]), 200)
+    assert.equal(firstTokenTimeOfStream([{ type: 'chunk', time: 200, chunk: { type: 'text-delta', text: 'x' } }, { type: 'text-chunks', time0: 100, index: 0, dt: [], texts: ['a'] }]), 200)
   })
 
   test('the first token wins in stream order across raw chunks and packed runs', () => {
-    assert.equal(streamTimingOf([
-      { type: 'chunk', time: 100, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
-      { type: 'text-chunks', time0: 200, index: 0, dt: [], texts: ['a'] },
-    ], 300).firstToken, 200)
-    assert.equal(streamTimingOf([
-      { type: 'chunk', time: 250, chunk: { type: 'text-delta', text: 'hi' } },
-      { type: 'text-chunks', time0: 200, index: 0, dt: [], texts: ['a'] },
-    ], 300).firstToken, 250)
+    assert.equal(streamTimingOf([{ type: 'chunk', time: 100, chunk: { type: 'block-start', index: 0, blockType: 'text' } }, { type: 'text-chunks', time0: 200, index: 0, dt: [], texts: ['a'] }], 300).firstToken, 200)
+    assert.equal(streamTimingOf([{ type: 'chunk', time: 250, chunk: { type: 'text-delta', text: 'hi' } }, { type: 'text-chunks', time0: 200, index: 0, dt: [], texts: ['a'] }], 300).firstToken, 250)
     assert.equal(streamTimingOf([chunk(100, 'text')], 300).firstToken, undefined)
   })
 })
@@ -586,34 +536,20 @@ describe('firstTokenTimeOfStream', () => {
       { type: 'chunk', time: 250, chunk: { type: 'text-delta', text: 'hi' } },
       { type: 'chunk', time: 300, chunk: { type: 'text-delta', text: 'there' } },
     ]), 250)
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'text-chunks', time0: 1000, index: 0, dt: [10, 20], texts: ['a', 'b', 'c'] },
-    ]), 1000)
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'text-chunks', time0: 1000, index: 0, dt: [10, 20], texts: ['', 'b', 'c'] },
-    ]), 1010, 'a leading empty fragment defers the stamp to the next member')
+    assert.equal(firstTokenTimeOfStream([{ type: 'text-chunks', time0: 1000, index: 0, dt: [10, 20], texts: ['a', 'b', 'c'] }]), 1000)
+    assert.equal(firstTokenTimeOfStream([{ type: 'text-chunks', time0: 1000, index: 0, dt: [10, 20], texts: ['', 'b', 'c'] }]), 1010, 'a leading empty fragment defers the stamp to the next member')
     assert.equal(firstTokenTimeOfStream([{ type: 'text-chunks', time0: 9, index: 0, texts: ['a'] }]), 9)
   })
 
   test('reads a reasoning run and a name-bearing tool-call run', () => {
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'reasoning-chunks', time0: 500, index: 0, dt: [5], texts: ['think', 'ing'] },
-    ]), 500)
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'tool-call-chunks', time0: 700, index: 1, dt: [0], id: 'c1', name: 'bash', args: ['{}', '{}'] },
-    ]), 700, 'a name-bearing tool run starts at its first member')
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'tool-call-chunks', time0: 700, index: 1, dt: [3], id: 'c1', args: ['', '{"a":1}'] },
-    ]), 703, 'a nameless tool run defers to the first non-empty arguments fragment')
+    assert.equal(firstTokenTimeOfStream([{ type: 'reasoning-chunks', time0: 500, index: 0, dt: [5], texts: ['think', 'ing'] }]), 500)
+    assert.equal(firstTokenTimeOfStream([{ type: 'tool-call-chunks', time0: 700, index: 1, dt: [0], id: 'c1', name: 'bash', args: ['{}', '{}'] }]), 700, 'a name-bearing tool run starts at its first member')
+    assert.equal(firstTokenTimeOfStream([{ type: 'tool-call-chunks', time0: 700, index: 1, dt: [3], id: 'c1', args: ['', '{"a":1}'] }]), 703, 'a nameless tool run defers to the first non-empty arguments fragment')
   })
 
   test('a packed run whose first member is empty and whose gaps are hostile reads as no token', () => {
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'text-chunks', time0: 1, index: 0, dt: [Number.NaN], texts: ['', 'b'] },
-    ]), undefined)
-    assert.equal(firstTokenTimeOfStream([
-      { type: 'text-chunks', time0: Number.POSITIVE_INFINITY, index: 0, dt: [], texts: ['a'] },
-    ]), undefined)
+    assert.equal(firstTokenTimeOfStream([{ type: 'text-chunks', time0: 1, index: 0, dt: [Number.NaN], texts: ['', 'b'] }]), undefined)
+    assert.equal(firstTokenTimeOfStream([{ type: 'text-chunks', time0: Number.POSITIVE_INFINITY, index: 0, dt: [], texts: ['a'] }]), undefined)
   })
 
   test('malformed records and containers degrade to undefined', () => {
@@ -682,7 +618,7 @@ function fullVal(): TimelineState {
 }
 
 interface SweepHarness extends FakeCtx {
-  ran(): Promise<void>
+  ran: () => Promise<void>
 }
 
 function ctxOf(table: TableHarness | undefined, onFirstUpdate?: () => void): SweepHarness {
@@ -723,10 +659,7 @@ function tableFace(harness: TableHarness, onFirstUpdate?: () => void) {
 function legacyRecord(val: unknown, ver = LEGACY_VERSION): RecordShape {
   return {
     identity: { formatVersion: 4, createdAt: 1, cwd: '/w', isSeeded: false, inheritedEventCount: 0 },
-    rows: {
-      [ROW_KEY]: { ver, seq: 5, val },
-      contextHeaders: { ver: 1, seq: 5, val: { headers: [] } },
-    },
+    rows: { [ROW_KEY]: { ver, seq: 5, val }, contextHeaders: { ver: 1, seq: 5, val: { headers: [] } } },
   }
 }
 
@@ -806,7 +739,7 @@ describe('the timeline row sweep (issue #217)', () => {
   })
 
   test('a missing domain or table arms nothing', async () => {
-    for (const storageDomain of [undefined, 42, {}, { get: () => undefined }]) {
+    for (const storageDomain of [undefined, 42, {}, { get: () => {} }]) {
       const fake = fakeCtx(storageDomain === undefined ? {} : { storageDomain }, {
         injectAll: true,
         logger: { info: () => {}, warn: () => {} },
@@ -857,14 +790,8 @@ async function boot() {
 }
 
 function appendAnything(session: Session): void {
-  session.append('request/header', {
-    header: { config: { model: 'deepseek-v4-flash', provider: 'deepseek' } },
-    reason: 'initial',
-  })
-  session.append('user/message', {
-    content: [{ type: 'text', text: 'hi' }],
-    source: { kind: 'user' },
-  } as never, { surfaceOp: 'append' })
+  session.append('request/header', { header: { config: { model: 'deepseek-v4-flash', provider: 'deepseek' } }, reason: 'initial' })
+  session.append('user/message', { content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } } as never, { surfaceOp: 'append' })
 }
 
 describe('fallback units over the real registry', () => {
@@ -873,8 +800,7 @@ describe('fallback units over the real registry', () => {
     const session = ctx.sessions.create()
     appendAnything(session)
 
-    const timeline = ctx.sessionProjections.snapshot(session).values.contextTimeline
-    assert.ok(timeline !== undefined)
+    const timeline = ctx.sessionProjections.snapshot(session).values.contextTimeline!
     assert.equal(timeline.ok, true)
     assert.deepEqual(timeline.unsupported, { current: CURRENT, minimum: BASELINE_DSH_VERSION })
     assert.equal(timeline.current.total, 0, 'nothing is folded')
@@ -884,8 +810,7 @@ describe('fallback units over the real registry', () => {
     assert.equal(timeline.droppedNodes, 0)
     assert.equal(timeline.model, undefined)
 
-    const headers = ctx.sessionProjections.snapshot(session).values.contextHeaders
-    assert.ok(headers !== undefined)
+    const headers = ctx.sessionProjections.snapshot(session).values.contextHeaders!
     assert.deepEqual(headers.headers, [])
   })
 

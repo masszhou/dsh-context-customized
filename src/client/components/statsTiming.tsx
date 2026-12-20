@@ -1,12 +1,13 @@
-import { useState, type ReactElement } from 'react'
-import type { TimingSpan, TimingTotals } from '../../shared/types'
+import { type ReactElement } from 'react'
+import type { RequestRecord, TimingSpan, TimingTotals } from '../../shared/types'
 import type { ViewKit } from '../viewkit'
 import { activeMsOf } from '../services'
 import { IconClock } from '../primitives'
 
-import { SliceList } from './sliceList'
-import type { SliceRow } from './sliceList'
+import { SliceList, type SliceRow } from './sliceList'
 import { makeTimingStrip, TIMING_COLOR } from './timingStrip'
+import { StripReserve } from './statsStrip'
+import { useStatsCardHover } from './statsLink'
 import type { DonutProps, DonutSegment } from './donut'
 
 interface Slice {
@@ -25,15 +26,7 @@ interface TimingSlice {
 
 const COLOR = TIMING_COLOR
 
-const ZERO_TIMING: TimingTotals = {
-  wallMs: 0,
-  ttftMs: 0,
-  genMs: 0,
-  calls: 0,
-  toolsMs: 0,
-  toolCalls: 0,
-  tools: {},
-}
+const ZERO_TIMING: TimingTotals = { wallMs: 0, ttftMs: 0, genMs: 0, calls: 0, toolsMs: 0, toolCalls: 0, tools: {} }
 
 function formatTokensPerSecond(tps: number): string {
   const clamped = Math.max(0, tps)
@@ -43,16 +36,19 @@ function formatTokensPerSecond(tps: number): string {
 export interface StatsTimingProps {
   timing: TimingTotals | null
   spans?: TimingSpan[]
+  requests?: RequestRecord[]
   locale?: string
   reserve?: boolean
   note?: string
+  linkKey?: string | null
+  onLink?: (key: string | null) => void
 }
 
 export function makeStatsTiming(kit: ViewKit, Donut: (props: DonutProps) => ReactElement): (props: StatsTimingProps) => ReactElement {
   const { t, fmt, fmtDuration, fmtShare } = kit
   const TimingStrip = makeTimingStrip(kit)
   return function StatsTiming(props: StatsTimingProps): ReactElement {
-    const [hoverKey, setHoverKey] = useState<string | null>(null)
+    const { activeKey, onHoverKey, onPointerHover } = useStatsCardHover(props.linkKey, props.onLink)
     const hasTiming = props.timing !== null
     const timing = props.timing ?? ZERO_TIMING
     const wall = Number.isFinite(timing.wallMs) && timing.wallMs > 0 ? timing.wallMs : 0
@@ -61,7 +57,9 @@ export function makeStatsTiming(kit: ViewKit, Donut: (props: DonutProps) => Reac
       && typeof timing.speedTokens === 'number' && Number.isFinite(timing.speedTokens) && timing.speedTokens >= 0
       ? formatTokensPerSecond(timing.speedTokens / (timing.speedMs / 1_000))
       : null
+    // oxlint-disable-next-line eslint/no-useless-assignment
     let segments: DonutSegment[] = []
+    // oxlint-disable-next-line eslint/no-useless-assignment
     let rows: SliceRow[] = []
     const callTimes = t('timing.callTimes', { n: fmt(timing.calls) })
     const modelSlices: Slice[] = [
@@ -101,7 +99,7 @@ export function makeStatsTiming(kit: ViewKit, Donut: (props: DonutProps) => Reac
       if (times === undefined) return dur
       return ms > 0 ? `${dur} · ${times}` : times
     }
-    const toolDisplayMs = wall > 0 ? toolRing : toolMs
+    const toolDisplayMs = toolMs
     const toolSlice: Slice = {
       key: 'tools',
       color: COLOR.tools,
@@ -129,7 +127,7 @@ export function makeStatsTiming(kit: ViewKit, Donut: (props: DonutProps) => Reac
       ...(tip !== undefined ? { tip } : {}),
     }))
     return (
-      <div className="lc-card lc-col-donut flex-1 min-w-[min(360px,100%)]">
+      <div className="lc-card lc-col-donut lc-timing-card flex-1 min-w-[min(360px,100%)]">
         <div className="lc-card-title">
           <span className="lc-card-title-text">
             <IconClock size={14} />
@@ -148,20 +146,23 @@ export function makeStatsTiming(kit: ViewKit, Donut: (props: DonutProps) => Reac
             size={96}
             centerTop={wall > 0 ? fmtDuration(active) : '—'}
             centerSub={t('timing.total')}
-            hoverKey={hoverKey}
-            onHoverKey={setHoverKey}
+            hoverKey={activeKey}
+            onHoverKey={onPointerHover}
           />
-          <SliceList rows={rows} hoverKey={hoverKey} onHoverKey={setHoverKey} />
+          <SliceList rows={rows} hoverKey={activeKey} onHoverKey={onHoverKey} onPointerHover={onPointerHover} />
         </div>
         {props.spans !== undefined && props.spans.length > 0
-          ? <TimingStrip spans={props.spans} hoverKey={hoverKey} onHoverKey={setHoverKey} locale={props.locale} />
+          ? (
+            <TimingStrip
+              spans={props.spans}
+              requests={props.requests}
+              hoverKey={activeKey}
+              onHoverKey={onPointerHover}
+              locale={props.locale}
+            />
+          )
           : props.reserve === true
-            ? (
-              <div className="lc-tstrip" aria-hidden="true">
-                <div className="lc-tstrip-wrap"><div className="lc-tstrip-bar" /></div>
-                <div className="lc-tstrip-axis" />
-              </div>
-            )
+            ? <StripReserve />
             : null}
       </div>
     )

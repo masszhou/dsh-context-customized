@@ -9,7 +9,7 @@ import { anchoredParts, billedParts, officialParts, partsOf, type PartsPart } fr
 import { createContextSettings } from '../../src/client/settings'
 import { watchPlacement } from '../../src/client/placement'
 import { bareModelOf, familyVendorOf, isSubscriptionPlanProvider, labOf, lowerModelId, normalizeModelId, orgOf, suffixKeys } from '../../src/shared/priceIdentity'
-import { canOpenPathsOf, openChildAsideVia, openPathVia, openPluginSettings, openResourceVia, openSessionVia, subagentChatAddressOf, type ClientCtx } from '../../src/client/services'
+import { openChildAsideVia, openPluginSettings, openResourceVia, openSessionVia, subagentChatAddressOf, type ClientCtx } from '../../src/client/services'
 import { COMMANDS_ROUTE } from '../../src/client/apiRoutes'
 import { commandPageOf, makeCommandPager } from '../../src/client/commandPages'
 import { readFileSync } from 'node:fs'
@@ -202,14 +202,10 @@ describe('headlineOf parts', () => {
       ['assistant', 80, 40],
       ['tool', 0, 0],
     ])
-    assert.deepEqual(headlineOf(timeline(), null).parts.map(p => [p.value, p.raw]), [
-      [10, 10], [20, 20], [30, 30], [0, 0], [0, 0], [40, 40], [0, 0],
-    ])
+    assert.deepEqual(headlineOf(timeline(), null).parts.map(p => [p.value, p.raw]), [[10, 10], [20, 20], [30, 30], [0, 0], [0, 0], [40, 40], [0, 0]])
     const zero = headlineOf(timeline(), { projectedTokens: 0 })
     assert.equal(zero.tokens, 0)
-    assert.deepEqual(zero.parts.map(p => [p.value, p.raw]), [
-      [10, 10], [20, 20], [30, 30], [0, 0], [0, 0], [40, 40], [0, 0],
-    ])
+    assert.deepEqual(zero.parts.map(p => [p.value, p.raw]), [[10, 10], [20, 20], [30, 30], [0, 0], [0, 0], [40, 40], [0, 0]])
   })
 })
 })
@@ -255,26 +251,33 @@ describe('officialParts', () => {
   })
 
   test('rounding residue lands on the largest category, a negative residue clamps to zero, and an empty surface yields zero message shares', () => {
-    const residue = officialParts(current({ system: 1, tools: 2, user: 33, assistant: 33, tool: 34, total: 103 }), { systemTokens: 0, toolsTokens: 0, messageTokens: 10 })
+    const residue = officialParts(current({ tools: 2, user: 33, assistant: 33, tool: 34, total: 102 }), { systemTokens: 0, toolsTokens: 0, messageTokens: 10 })
     assert.deepEqual(values(residue), { system: 0, tools: 0, user: 3, inject: 0, skill: 0, assistant: 3, tool: 4 })
     const clamped = officialParts(current({ user: 25, inject: 25, assistant: 25, tool: 25, total: 100 }), { systemTokens: 0, toolsTokens: 0, messageTokens: 2 })
     assert.deepEqual(values(clamped), { system: 0, tools: 0, user: 0, inject: 1, skill: 0, assistant: 1, tool: 1 })
     const empty = officialParts(current(), { systemTokens: 1, toolsTokens: 2, messageTokens: 100 })
     assert.deepEqual(values(empty), { system: 1, tools: 2, user: 0, inject: 0, skill: 0, assistant: 0, tool: 0 })
   })
+
+  test('a larger fold system price shifts the difference out of the message shares; the remainder clamps at zero', () => {
+    const undercounted = officialParts(
+      current({ system: 95, tools: 0, user: 50, total: 145 }),
+      { systemTokens: 27, toolsTokens: 0, messageTokens: 118 },
+    )
+    assert.deepEqual(values(undercounted), { system: 95, tools: 0, user: 50, inject: 0, skill: 0, assistant: 0, tool: 0 })
+    const clamped = officialParts(
+      current({ system: 20, tools: 0, user: 10, total: 30 }),
+      { systemTokens: 5, toolsTokens: 0, messageTokens: 3 },
+    )
+    assert.deepEqual(values(clamped), { system: 20, tools: 0, user: 0, inject: 0, skill: 0, assistant: 0, tool: 0 })
+  })
 })
 
 describe('anchoredParts', () => {
   test('a null or non-positive target, or a zero raw total, returns the parts unchanged with raw defaulted', () => {
-    assert.deepEqual(anchoredParts([part(100), part(50, 20)], null), [
-      { key: 'k', color: '#000', value: 100, raw: 100 },
-      { key: 'k', color: '#000', value: 50, raw: 20 },
-    ])
+    assert.deepEqual(anchoredParts([part(100), part(50, 20)], null), [{ key: 'k', color: '#000', value: 100, raw: 100 }, { key: 'k', color: '#000', value: 50, raw: 20 }])
     assert.deepEqual(anchoredParts([part(100)], 0), [{ key: 'k', color: '#000', value: 100, raw: 100 }])
-    assert.deepEqual(anchoredParts([part(0), part(0)], 100), [
-      { key: 'k', color: '#000', value: 0, raw: 0 },
-      { key: 'k', color: '#000', value: 0, raw: 0 },
-    ])
+    assert.deepEqual(anchoredParts([part(0), part(0)], 100), [{ key: 'k', color: '#000', value: 0, raw: 0 }, { key: 'k', color: '#000', value: 0, raw: 0 }])
   })
 
   test('a target equal to the raw total rewrites value to raw; otherwise values scale by the raw ratios', () => {
@@ -474,10 +477,7 @@ describe('watchPlacement', () => {
 
   test('a disposerless mount is tolerated and still counted as mounted — later publishes never register a second copy', () => {
     const settings = createContextSettings()
-    const dispose = watchPlacement(settings, {
-      tab: () => undefined,
-      sidebar: () => undefined,
-    })
+    const dispose = watchPlacement(settings, { tab: () => {}, sidebar: () => {} })
     assert.doesNotThrow(() => { settings.set('defaultPlacement', 'tab') })
     assert.doesNotThrow(() => { dispose() })
 
@@ -485,8 +485,8 @@ describe('watchPlacement', () => {
     let tabs = 0
     let sidebars = 0
     watchPlacement(counted, {
-      tab: () => { tabs += 1; return undefined },
-      sidebar: () => { sidebars += 1; return undefined },
+      tab: () => { tabs += 1 },
+      sidebar: () => { sidebars += 1 },
     })
     assert.equal(tabs, 1)
     assert.equal(sidebars, 1)
@@ -606,53 +606,6 @@ describe('servicesNavigation', () => {
 const ctxWith = (services: Record<string, unknown>): ClientCtx =>
   ({ get: (name: string) => services[name] }) as unknown as ClientCtx
 
-describe('canOpenPathsOf / openPathVia', () => {
-  const rpcConn = (routes: Record<string, () => unknown>, over: Record<string, unknown> = {}): Record<string, unknown> => ({
-    isLoopback: true,
-    rpc: { call: (channel: string, endpoint: string) => Promise.resolve(routes[endpoint]?.()) },
-    ...over,
-  })
-  const openable = (): Record<string, unknown> =>
-    rpcConn({ 'session/canOpenWorkspacePath': () => ({ ok: true, value: true }) })
-
-  test('the capability remote gates the opener behind the loopback fact; hostile connections and failed transports resolve false', async () => {
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: openable() })), true)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: rpcConn({ 'session/canOpenWorkspacePath': () => ({ ok: true, value: false }) }) })), false)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: rpcConn({ 'session/canOpenWorkspacePath': () => ({ ok: false }) }) })), false)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: rpcConn({ 'session/canOpenWorkspacePath': () => 'garbage' }) })), false)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: { isLoopback: false, rpc: openable().rpc } })), false)
-    assert.equal(await canOpenPathsOf(ctxWith({})), false)
-    const throwProp = (): never => { throw new Error('boom') }
-    assert.equal(await canOpenPathsOf({ get: throwProp } as unknown as ClientCtx), false)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: { isLoopback: true, rpc: { get call(): unknown { return throwProp() } } } })), false)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: { get isLoopback(): boolean { return throwProp() }, rpc: openable().rpc } })), false)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: { isLoopback: true, rpc: { call: 7 } } })), false)
-    assert.equal(await canOpenPathsOf(ctxWith({ connection: { isLoopback: true, rpc: { call: () => Promise.reject(new Error('offline')) } } })), false)
-  })
-
-  test('openPathVia returns a fire-and-forget caller that forwards the path and swallows failures', () => {
-    const open = openPathVia(ctxWith({ connection: { rpc: { call: () => Promise.reject(new Error('no desktop')) } } }))
-    assert.ok(open !== undefined)
-    open('/repo/a.ts')
-    const syncThrow = openPathVia(ctxWith({ connection: { rpc: { call: () => { throw new Error('sync') } } } }))
-    syncThrow!('/repo/a.ts')
-    assert.equal(openPathVia(ctxWith({})), undefined)
-    const calls: { channel: string; endpoint: string; payload: unknown }[] = []
-    const forwarding = openPathVia(ctxWith({
-      connection: {
-        rpc: {
-          call: (channel: string, endpoint: string, payload: unknown) => {
-            calls.push({ channel, endpoint, payload })
-            return Promise.resolve({ ok: true, value: { opened: true } })
-          },
-        },
-      },
-    }))
-    forwarding!('/repo/a.ts')
-    assert.deepEqual(calls, [{ channel: '/api', endpoint: 'session/openWorkspacePath', payload: { args: { request: { path: '/repo/a.ts' } } } }])
-  })
-})
-
 describe('openResourceVia', () => {
 
   test('forwards the address and options to the Sidebar face and reports the open', () => {
@@ -744,10 +697,7 @@ describe('openPluginSettings', () => {
 describe('openChildAsideVia', () => {
 
   test('the address mirrors the shipped catalog\'s canonical spelling', () => {
-    assert.equal(
-      subagentChatAddressOf({ parentSessionId: 'p1', childSessionId: 'c/1', mode: 'continuable' }),
-      'dsh-resource://subagentchat/session/c%2F1?parent=p1&mode=continuable',
-    )
+    assert.equal(subagentChatAddressOf({ parentSessionId: 'p1', childSessionId: 'c/1', mode: 'continuable' }), 'dsh-resource://subagentchat/session/c%2F1?parent=p1&mode=continuable')
   })
 
   test('opens the aside resource with the catalog\'s own options; a row without its projection rides the unknown mode', () => {
@@ -766,17 +716,11 @@ describe('openChildAsideVia', () => {
 
   test('a parent-less address, an absent column, or an address no type claims reports false without throwing', () => {
     const opened: string[] = []
-    assert.equal(
-      openChildAsideVia(ctxWith({ sidebarRight: { openResource: (a: string) => { opened.push(a) } } }), { childSessionId: 'c1' }),
-      false,
-    )
+    assert.equal(openChildAsideVia(ctxWith({ sidebarRight: { openResource:(a: string) => { opened.push(a) } } }), { childSessionId: 'c1' }), false)
     assert.deepEqual(opened, [])
     const address = { parentSessionId: 'p1', childSessionId: 'c1', mode: 'continuable' } as const
     assert.equal(openChildAsideVia(ctxWith({}), address), false)
-    assert.equal(
-      openChildAsideVia(ctxWith({ sidebarRight: { openResource: () => { throw new Error('no type claims it') } } }), address),
-      false,
-    )
+    assert.equal(openChildAsideVia(ctxWith({ sidebarRight: { openResource:() => { throw new Error('no type claims it') } } }), address), false)
   })
 })
 })
@@ -832,10 +776,7 @@ describe('commandPageOf', () => {
       atStart: true,
       total: 11,
     })
-    assert.deepEqual(page?.commands, [
-      { seq: 1, time: 10, tool: 'bash', cmd: 'ls', start: 9, status: 'completed', err: false },
-      { seq: 2, time: 10, tool: 'bash', cmd: 'ls', start: 9, status: 'completed', err: false },
-    ])
+    assert.deepEqual(page?.commands, [{ seq: 1, time: 10, tool: 'bash', cmd: 'ls', start: 9, status: 'completed', err: false }, { seq: 2, time: 10, tool: 'bash', cmd: 'ls', start: 9, status: 'completed', err: false }])
     assert.equal(page?.total, 11, 'the page total counts the log, not the readable entries')
   })
 
@@ -874,7 +815,7 @@ describe('makeCommandPager', () => {
     const [route, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     assert.equal(route, COMMANDS_ROUTE)
     assert.equal(init.method, 'POST')
-    assert.deepEqual(JSON.parse(String(init.body)), { sessionId: 's1', beforeSeq: 12, limit: 7 })
+    assert.deepEqual(JSON.parse(init.body as string), { sessionId: 's1', beforeSeq: 12, limit: 7 })
   })
 
   test('the page size stays a host policy unless one is given', async () => {
@@ -888,7 +829,7 @@ describe('makeCommandPager', () => {
     assert.ok(pager !== undefined)
     await pager(3)
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    assert.deepEqual(JSON.parse(String(init.body)), { sessionId: 's1', beforeSeq: 3 })
+    assert.deepEqual(JSON.parse(init.body as string), { sessionId: 's1', beforeSeq: 3 })
   })
 
   test('the route\'s null answer stays null', async () => {

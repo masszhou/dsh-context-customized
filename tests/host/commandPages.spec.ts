@@ -3,7 +3,7 @@ import { describe, test, vi } from 'vitest'
 import { COMMANDS_ROUTE, watchCommandPageChannel } from '../../src/host/commandPages'
 import { resolveBounds } from '../../src/host/config'
 import { type TimelineEvent } from '../../src/host/foldState'
-import { connectionOf, fakeCtx, observationOf, postJson, type FakeRoute, OPEN_GATE, SKIP_GATE, type FakeCtx } from './helpers/ctx'
+import { connectionOf, fakeCtx, observationOf, postJson, type FakeRoute, OPEN_GATE, SKIP_GATE } from './helpers/ctx'
 import { toolCall, toolResult } from './helpers/events'
 import { SKILLS_ROUTE, watchSkillCatalog } from '../../src/host/skills'
 import { type ColdReadGate } from '../../src/host/coldRead'
@@ -75,7 +75,7 @@ describe('watchCommandPageChannel gating', () => {
       connection: { fetch: { register: () => { throw new Error('registration rejected') } } },
       sessionQuery: { observeSession: () => Promise.resolve(null) },
     })
-    assert.doesNotThrow(() => watchCommandPageChannel(rejecting.ctx, BOUNDS))
+    assert.doesNotThrow(() => { watchCommandPageChannel(rejecting.ctx, BOUNDS) })
     assert.equal(rejecting.captured.fetch, undefined)
   })
 
@@ -243,7 +243,7 @@ describe('the command page route', () => {
       get: (target, key) => {
         if (key === 'length') return target.length
         if (typeof key === 'string' && /^\d+$/.test(key)) throw new Error('the cold fold ran again')
-        return Reflect.get(target, key)
+        return Reflect.get(target, key) as unknown
       },
     })
     let calls = 0
@@ -345,8 +345,6 @@ interface CtxSpec {
   agentPresets?: unknown
 }
 
-const ctxOf = (spec: CtxSpec): FakeCtx => fakeCtx(spec)
-
 function registryOf(rows: unknown, log?: unknown[]): { list: (options: unknown) => Promise<unknown> } {
   return {
     list: async (options: unknown) => {
@@ -391,15 +389,15 @@ function armedWith(gate: ColdReadGate, spec: Omit<CtxSpec, 'connection'> = {}): 
 describe('skills route registration', () => {
   test('a missing or unusable connection registry never mounts the route; a rejecting one stays up, a good one mounts', () => {
     for (const spec of [{ skills: registryOf(ROWS) }, { connection: {}, skills: registryOf(ROWS) }]) {
-      const { ctx, captured } = ctxOf(spec)
+      const { ctx, captured } = fakeCtx(spec)
       watchSkillCatalog(ctx)
       assert.equal(captured.fetch, undefined)
     }
-    const rejecting = ctxOf({
+    const rejecting = fakeCtx({
       connection: { fetch: { register: () => { throw new Error('hostile registry') } } },
       skills: registryOf(ROWS),
     })
-    assert.doesNotThrow(() => watchSkillCatalog(rejecting.ctx))
+    assert.doesNotThrow(() => { watchSkillCatalog(rejecting.ctx) })
     assert.equal(rejecting.captured.fetch, undefined)
     assert.equal(armed({ skills: registryOf(ROWS) }).path, SKILLS_ROUTE)
   })
@@ -414,10 +412,8 @@ describe('skills route: the session-addressed resolution', () => {
         { header: { cwd: '/repo/cold', agentPreset: 'preset-x' } },
         { log: observed },
       ),
-      agents: { get: () => undefined },
-      agentPresets: {
-        acquireScope: async (id?: string) => ({ key: 'scope-key', ...(id === undefined ? {} : {}) }),
-      },
+      agents: { get: () => {} },
+      agentPresets: { acquireScope: async (id?: string) => ({ key: 'scope-key', ...(id === undefined ? {} : {}) }) },
     })
     const reply = await serve(captured, { sessionId: 'cold-1' })
     assert.deepEqual(observed, [{ projectionMode: 'none' }], 'the observation skips every projection fold')
@@ -434,7 +430,7 @@ describe('skills route: the session-addressed resolution', () => {
         { header: { cwd: '/repo/from-session', agentPreset: 'deep' } },
         { disposed },
       ),
-      agents: { get: () => undefined },
+      agents: { get: () => {} },
       agentPresets: {
         acquireScope: async (id?: string) => {
           leases.push(id)
@@ -488,7 +484,7 @@ describe('skills route: the session-addressed resolution', () => {
     const unkeyed: unknown[] = []
     const unkeyedRoute = armed({
       skills: registryOf(ROWS, unkeyed),
-      agents: { get: () => undefined },
+      agents: { get: () => {} },
       agentPresets: { acquireScope: async () => ({}) },
     })
     await serve(unkeyedRoute, { sessionId: 's1' })
@@ -525,7 +521,7 @@ describe('skills route: the session-addressed resolution', () => {
     assert.deepEqual(await serve(armed({ skills: registryOf(new Error('disk down')) })), { ok: true, value: null })
     assert.deepEqual(await serve(armed({ skills: registryOf('not an array') })), { ok: true, value: { skills: [] } })
     const captured = armed({ skills: registryOf(ROWS) })
-    const response = await captured.fetch!(new Request('http://localhost' + SKILLS_ROUTE, { method: 'POST', body: 'not json' }))
+    const response = await captured.fetch!(new Request(`http://localhost${SKILLS_ROUTE}`, { method: 'POST', body: 'not json' }))
     assert.deepEqual(await response.json(), { ok: true, value: null })
   })
 
@@ -566,10 +562,7 @@ describe('skills route outcomes', () => {
       { name: 'bare' },
       { name: 'odd', description: 7, path: '', source: '' },
     ])
-    assert.deepEqual(await serve(armed({ skills: registry })), {
-      ok: true,
-      value: { skills: [{ name: 'bare', description: '' }, { name: 'odd', description: '' }] },
-    })
+    assert.deepEqual(await serve(armed({ skills: registry })), { ok: true, value: { skills: [{ name: 'bare', description: '' }, { name: 'odd', description: '' }] } })
   })
 
   test('the serve bound caps a runaway registry', async () => {
@@ -580,13 +573,12 @@ describe('skills route outcomes', () => {
   })
 })
 
-
 describe('skills route cold-read gate', () => {
   test('a shed cold read answers with the preset-less registry view and never throws', async () => {
     const captured = armedWith(SKIP_GATE, {
       skills: registryOf(ROWS),
       sessionQuery: queryOf({ header: { cwd: '/repo/cold', agentPreset: 'preset-x' } }),
-      agents: { get: () => undefined },
+      agents: { get: () => {} },
       agentPresets: { acquireScope: async () => ({ key: 'scope-key' }) },
     })
     const reply = await serve(captured, { sessionId: 'cold-1' })
@@ -596,7 +588,7 @@ describe('skills route cold-read gate', () => {
     const scoped = armedWith(SKIP_GATE, {
       skills: registryOf(ROWS, listLog),
       sessionQuery: queryOf({ header: { cwd: '/repo/cold' } }),
-      agents: { get: () => undefined },
+      agents: { get: () => {} },
     })
     await serve(scoped, { sessionId: 'cold-2' })
     assert.deepEqual(listLog, [{}], 'no preset and no observation leaves the default scope')
@@ -645,11 +637,8 @@ function textOf(section: RegisteredSection | undefined): string {
 describe('watchPromptInjection', () => {
   test('registers both sections outside every allocated slot, with literal text', () => {
     const face = fakeSystemPrompt()
-    watchPromptInjection(ctxWith(face), { promptPrefix: 'FIRST', promptSuffix: 'LAST' } as never)
-    assert.deepEqual(face.registered.map(section => section.name), [
-      'dsh-context:prompt-prefix',
-      'dsh-context:prompt-suffix',
-    ])
+    watchPromptInjection(ctxWith(face), { promptPrefix: 'FIRST', promptSuffix: 'LAST' })
+    assert.deepEqual(face.registered.map(section => section.name), ['dsh-context:prompt-prefix', 'dsh-context:prompt-suffix'])
     const [prefix, suffix] = face.registered
     assert.equal(prefix.order, -2000, 'ahead of HARNESS_IDENTITY, anchored through the harness registry')
     assert.equal(suffix.order, 11200, 'behind DEPLOYMENT_PERSONA_SUFFIX')
@@ -678,18 +667,18 @@ describe('watchPromptInjection', () => {
     assert.equal(textOf(refFace.registered[0]), '', 'a reference carrying a non-string reads as empty')
 
     const blankFace = fakeSystemPrompt()
-    watchPromptInjection(ctxWith(blankFace), { promptPrefix: '  \n\t ', promptSuffix: '\nline one\n\nline two\n' } as never)
+    watchPromptInjection(ctxWith(blankFace), { promptPrefix: '  \n\t ', promptSuffix: '\nline one\n\nline two\n' })
     const [blank, suffix] = blankFace.registered
     assert.equal(textOf(blank), '', 'a blank prompt contributes nothing')
     assert.equal(textOf(suffix), '\nline one\n\nline two\n', 'the configured bytes are preserved')
   })
 
   test('an absent or malformed prompt registry degrades to a no-op', () => {
-    assert.doesNotThrow(() => watchPromptInjection(ctxWith(undefined), {} as never))
-    assert.doesNotThrow(() => watchPromptInjection(ctxWith({}), {} as never))
-    assert.doesNotThrow(() => watchPromptInjection(ctxWith({ section: () => {} }), {} as never))
-    assert.doesNotThrow(() => watchPromptInjection(ctxWith({ getSectionOrder: () => 0 }), {} as never))
-    assert.doesNotThrow(() => watchPromptInjection(ctxWith(null), {} as never))
+    assert.doesNotThrow(() => { watchPromptInjection(ctxWith(undefined), {}) })
+    assert.doesNotThrow(() => { watchPromptInjection(ctxWith({}), {}) })
+    assert.doesNotThrow(() => { watchPromptInjection(ctxWith({ section: () => {} }), {}) })
+    assert.doesNotThrow(() => { watchPromptInjection(ctxWith({ getSectionOrder: () => 0 }), {}) })
+    assert.doesNotThrow(() => { watchPromptInjection(ctxWith(null), {}) })
   })
 
   test('the deferred inject rides the real cordis: early, late, and never-provided compositions', async () => {
@@ -698,12 +687,12 @@ describe('watchPromptInjection', () => {
     const early = new Context()
     early.provide('systemPrompt', fakeSystemPrompt())
     await new Promise(resolve => setTimeout(resolve, 10))
-    watchPromptInjection(early, { promptPrefix: 'P' } as never)
+    watchPromptInjection(early, { promptPrefix: 'P' })
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal((early.reflect.get('systemPrompt') as unknown as { registered: RegisteredSection[] }).registered.length, 2, 'the service first: both sections register')
 
     const late = new Context()
-    watchPromptInjection(late, { promptPrefix: 'P' } as never)
+    watchPromptInjection(late, { promptPrefix: 'P' })
     await new Promise(resolve => setTimeout(resolve, 10))
     const lateFace = fakeSystemPrompt()
     late.provide('systemPrompt', lateFace)
@@ -711,7 +700,7 @@ describe('watchPromptInjection', () => {
     assert.equal(lateFace.registered.length, 2, 'the service later: the pending inject fires on the provide')
 
     const never = new Context()
-    assert.doesNotThrow(() => watchPromptInjection(never, {} as never))
+    assert.doesNotThrow(() => { watchPromptInjection(never, {}) })
     await new Promise(resolve => setTimeout(resolve, 10))
   })
 })

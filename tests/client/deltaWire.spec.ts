@@ -10,7 +10,9 @@ function payload(over: Record<string, unknown> = {}): Record<string, unknown> {
     viewNodes: [],
     viewHeader: null,
     viewSystem: null,
+    viewSystems: [],
     system: null,
+    systems: [],
     tools: [],
     header: null,
     counts: { ...ZERO },
@@ -37,13 +39,21 @@ describe('deltaOf', () => {
     assert.equal(value.total, 0)
   })
 
+  test('parses the system version arrays', () => {
+    const node = (seq: number) => ({ seq, time: seq, tokens: seq * 10 })
+    const lists = deltaOf(payload({ viewSystems: [node(3)], systems: [node(3)] }))
+    assert.ok(lists !== null)
+    assert.deepEqual(lists.viewSystems, [node(3)])
+    assert.deepEqual(lists.systems, [node(3)])
+  })
+
   test('rejects a non-object and every missing required member', () => {
     assert.equal(deltaOf(null), null)
     assert.equal(deltaOf('delta'), null)
     const required = Object.keys(payload())
     for (const key of required) {
       const body = payload()
-      delete body[key]
+      Reflect.deleteProperty(body, key)
       assert.equal(deltaOf(body), null, `missing ${key} rejects the delta`)
     }
   })
@@ -66,7 +76,7 @@ describe('deltaOf', () => {
     assert.ok(value !== null && value !== undefined)
     assert.deepEqual(value.added, [])
     assert.equal(calls[0].url, 'api/dsh-context/delta')
-    assert.deepEqual(JSON.parse(String(calls[0].init.body)), { sessionId: 's1', seq: 20, baseSeq: 10 })
+    assert.deepEqual(JSON.parse(calls[0].init.body as string), { sessionId: 's1', seq: 20, baseSeq: 10 })
   })
 
   test('rejects malformed arrays, records, and nullable members', () => {
@@ -76,7 +86,9 @@ describe('deltaOf', () => {
       { tools: 'x' },
       { viewHeader: 3 },
       { viewSystem: 3 },
+      { viewSystems: 3 },
       { system: 3 },
+      { systems: 3 },
       { header: 3 },
       { counts: 'x' },
       { counts: {} },

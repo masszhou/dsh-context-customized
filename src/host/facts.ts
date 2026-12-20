@@ -2,14 +2,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { FoldBounds } from './config'
 import { createColdTimelineStates, type ColdTimelineStates } from './coldTimeline'
 import type { DetailChannelGate } from './detail'
-import type { CachedSnapshotFace, SessionsFace, StateProjectionsFace } from './faces'
+import { cachedFaceOf, type CachedSnapshotFace, type SessionsFace, type StateProjectionsFace } from './faces'
 import { type ColdReadGate } from './coldRead'
 import { buildTimelineHead, eventsOf, requestRowsOf, serveCommand, tailOf } from './foldWire'
 import { withCost, type CostSource } from './cost'
 import { surfaceWindowOf, type TimelineState } from './foldState'
 import { failure, mountPostRoute, readBody, reply } from './postRoute'
 import { asRecord } from './record'
-import type { SurfaceNodeWindow } from '../shared/types'
+import { BRIEF_TEXT_MAX, briefNodesOf, briefOf, turnStartOf, type BriefNodeFacts, type BriefRowFacts } from '../shared/brief'
+import type { RecentFacts, SurfaceNode, SurfaceNodeWindow } from '../shared/types'
 
 export const FACTS_ROUTE = '/api/dsh-context/facts'
 
@@ -17,7 +18,9 @@ const KERNEL_KEYS = ['sessionStats', 'tokenUsage', 'contextBreakdown'] as const
 
 const DETAIL_PARTS = ['requests', 'nodes', 'events', 'files', 'commands', 'spans'] as const
 
-const FACT_PARTS = new Set<string>(['head', 'series', 'stats', ...DETAIL_PARTS])
+const DERIVED_PARTS = ['series', 'recent', 'brief'] as const
+
+const FACT_PARTS = new Set<string>(['head', 'stats', 'systemArchive', ...DERIVED_PARTS, ...DETAIL_PARTS])
 
 const WINDOW_FIELDS = ['requestsTail', 'nodesTail', 'eventsTail', 'filesTail', 'commandsTail', 'spansTail'] as const
 
@@ -40,10 +43,26 @@ interface FactPartRequest {
   window: FactWindow
 }
 
+interface FactStates {
+  readonly detail: TimelineState | null
+  readonly recent: TimelineState | null
+}
 
 interface KernelFacts {
   asOfSeq?: number
   values?: Record<string, unknown>
+}
+
+function alignedState(state: TimelineState | null, rev: number): TimelineState | null {
+  return state !== null && (state.detailRev ?? 0) === rev ? state : null
+}
+
+function lastRequestSeq(state: TimelineState): number | undefined {
+  return state.requests.at(-1)?.seq
+}
+
+function alignedRecent(state: TimelineState, recent: TimelineState | null): TimelineState | null {
+  return recent !== null && lastRequestSeq(recent) === lastRequestSeq(state) ? recent : null
 }
 
 function tailNumber(value: unknown, fallback: number, limit: number): number {
@@ -92,10 +111,7 @@ function pickedValuesOf(block: unknown): Record<string, unknown> | undefined {
 function kernelOf(block: unknown): KernelFacts {
   const asOfSeq = asOfSeqOf(block)
   const values = pickedValuesOf(block)
-  return {
-    ...(asOfSeq === undefined ? {} : { asOfSeq }),
-    ...(values === undefined ? {} : { values }),
-  }
+  return { ...(asOfSeq === undefined ? {} : { asOfSeq }), ...(values === undefined ? {} : { values }) }
 }
 
 function kernelOfLive(projections: StateProjectionsFace | undefined, session: unknown): KernelFacts {
@@ -123,11 +139,60 @@ function windowFloorOf(items: readonly { seq: number }[], tail: number, floor: n
 
 function surfacePartOf(state: TimelineState, tail: number, archiveTail: number): SurfaceNodeWindow {
   const window = surfaceWindowOf(state, tail, archiveTail)
+  return { ...window, nodes: window.nodes.map(node => ({ ...node })), archive: window.archive.map(node => ({ ...node })) }
+}
+
+function recentPartOf(state: TimelineState, tail: number): RecentFacts {
+  const requests = requestRowsOf(state, tail)
+  const from = requests.length > 0 ? requests[0].seq : Number.POSITIVE_INFINITY
+  return { requests, events: state.events.filter(event => event.seq > from).map(event => ({ ...event })) }
+}
+
+function briefNodeFactsOf(node: SurfaceNode): BriefNodeFacts {
+  const skill = node.cat === 'skill' ? node.skill : undefined
+  const tag = skill !== undefined ? node.tool ?? 'skill' : node.tool ?? node.skill ?? node.name
+    ?? (node.calls !== undefined && node.calls.length > 0 ? node.calls.join(' › ') : undefined)
+  const preview = skill ?? node.text
+  const text = preview === undefined || preview === '' ? undefined : preview.slice(0, BRIEF_TEXT_MAX)
   return {
-    ...window,
-    nodes: window.nodes.map(node => ({ ...node })),
-    archive: window.archive.map(node => ({ ...node })),
+    seq: node.seq,
+    cat: node.cat,
+    ...(tag === undefined || tag === '' ? {} : { tag }),
+    ...(text === undefined ? {} : { text }),
+    ...(node.form === undefined ? {} : { form: node.form }),
+    ...(node.err === true ? { err: true } : {}),
   }
+}
+
+const briefNodesCache = new WeakMap<TimelineState, { rev: number; nodes: SurfaceNode[] }>()
+
+function briefNodesFor(state: TimelineState): SurfaceNode[] {
+  const rev = state.detailRev ?? 0
+  const cached = briefNodesCache.get(state)
+  if (cached?.rev === rev) return cached.nodes
+  const nodes = briefNodesOf(state.surface, state.archived)
+  briefNodesCache.set(state, { rev, nodes })
+  return nodes
+}
+
+function briefPartOf(state: TimelineState, tail: number): BriefRowFacts[] {
+  const nodes = briefNodesFor(state)
+  const start = Math.max(0, state.requests.length - tail)
+  const rows: BriefRowFacts[] = []
+  for (let idx = start; idx < state.requests.length; idx++) {
+    const brief = briefOf(nodes, state.requests, idx)
+    /* v8 ignore next 1 */
+    if (brief === null) continue
+    const turnStart = turnStartOf(state.requests, idx)
+    rows.push({
+      seq: state.requests[idx].seq,
+      ...(brief.opener === undefined || !turnStart ? {} : { opener: briefNodeFactsOf(brief.opener) }),
+      inputs: brief.inputs.slice(0, 3).map(briefNodeFactsOf),
+      ...(brief.inputs.length > 3 ? { hiddenInputs: brief.inputs.length - 3 } : {}),
+      ...(brief.response === undefined ? {} : { response: briefNodeFactsOf(brief.response) }),
+    })
+  }
+  return rows
 }
 
 function detailPartsOf(state: TimelineState, parts: ReadonlySet<string>, window: FactWindow, archiveTail: number): Record<string, unknown> {
@@ -163,22 +228,30 @@ function valueOf(
   live: boolean,
   request: FactPartRequest,
   kernel: KernelFacts,
-  detailState: TimelineState | null,
+  states: FactStates,
   archiveTail: number,
   cost?: CostSource,
 ): Record<string, unknown> {
   const { parts, window } = request
   const rev = state.detailRev ?? 0
-  const aligned = detailState !== null && (detailState.detailRev ?? 0) === rev ? detailState : null
+  const aligned = alignedState(states.detail, rev)
+  const recentAligned = alignedRecent(state, states.recent)
+  const seriesRequested = parts.has('series')
   const detailRequested = detailPartsRequested(parts)
-  const missing = [
-    ...(aligned === null ? detailRequested : []),
-    ...(aligned === null && parts.has('series') ? ['series'] : []),
-  ]
+  const missing: string[] = []
+  if (aligned === null) missing.push(...detailRequested)
+  if (aligned === null && seriesRequested) missing.push('series')
+  if (recentAligned === null) {
+    if (parts.has('recent')) missing.push('recent')
+    if (parts.has('brief')) missing.push('brief')
+  }
   const partsValue: Record<string, unknown> = {
     ...(parts.has('head') ? { head: withCost(cost, buildTimelineHead(state)) } : {}),
-    ...(parts.has('series') ? { series: requestRowsOf(aligned ?? state, window.requestsTail) } : {}),
+    ...(seriesRequested ? { series: requestRowsOf(aligned ?? state, window.requestsTail) } : {}),
+    ...(parts.has('recent') ? { recent: recentPartOf(recentAligned ?? state, window.requestsTail) } : {}),
+    ...(parts.has('brief') && recentAligned !== null ? { brief: briefPartOf(recentAligned, window.requestsTail) } : {}),
     ...(parts.has('stats') && kernel.values !== undefined ? { stats: kernel.values } : {}),
+    ...(parts.has('systemArchive') ? { systemArchive: (state.systemArchive ?? []).map(node => ({ ...node })) } : {}),
     ...(aligned === null ? {} : detailPartsOf(aligned, parts, window, archiveTail)),
   }
   return {
@@ -195,15 +268,13 @@ export interface FactsChannelDeps {
   coldStates?: ColdTimelineStates
   coldReads?: ColdReadGate
   detailState?: (id: string) => Promise<TimelineState | null>
+  recentState?: (id: string) => Promise<TimelineState | null>
   idleSweepMs?: number
   cost?: CostSource
 }
 
 export function watchFactsChannel(ctx: Context, bounds: FoldBounds, deps: FactsChannelDeps = {}): void {
-  const coldStates = deps.coldStates ?? createColdTimelineStates(ctx, bounds, {
-    coldReads: deps.coldReads,
-    idleSweepMs: deps.idleSweepMs,
-  })
+  const coldStates = deps.coldStates ?? createColdTimelineStates(ctx, bounds, { coldReads: deps.coldReads, idleSweepMs: deps.idleSweepMs })
   const caps = windowCapsOf(bounds)
   mountPostRoute({
     ctx,
@@ -220,8 +291,10 @@ export function watchFactsChannel(ctx: Context, bounds: FoldBounds, deps: FactsC
         return projections.stateOf.call(projections, session, 'contextTimeline')
       }
 
-      const liveDetailState = async (sessionId: string): Promise<TimelineState | null> => {
-        const read = deps.detailState
+      const readState = async (
+        read: ((id: string) => Promise<TimelineState | null>) | undefined,
+        sessionId: string,
+      ): Promise<TimelineState | null> => {
         if (read === undefined) return null
         try {
           return await read(sessionId)
@@ -249,18 +322,38 @@ export function watchFactsChannel(ctx: Context, bounds: FoldBounds, deps: FactsC
             const projections = c.get('sessionProjections') as StateProjectionsFace | undefined
             const kernel = kernelOfLive(projections, session)
             const needsDetail = wantedDetail.length > 0 || wanted.parts.has('series')
-            const detailState = needsDetail ? await liveDetailState(wanted.sessionId) : null
+            const needsRecent = wanted.parts.has('recent') || wanted.parts.has('brief')
+            const [detailState, recentState] = await Promise.all([
+              needsDetail ? readState(deps.detailState, wanted.sessionId) : Promise.resolve(null),
+              needsRecent ? readState(deps.recentState, wanted.sessionId) : Promise.resolve(null),
+            ])
             return reply({
               ok: true,
-              value: valueOf(state as TimelineState, true, wanted, kernel, detailState, bounds.maxArchiveNodes, deps.cost),
+              value: valueOf(
+                state as TimelineState,
+                true,
+                wanted,
+                kernel,
+                { detail: detailState, recent: recentState },
+                bounds.maxArchiveNodes,
+                deps.cost,
+              ),
             })
           }
           const entry = await coldStates.stateOf(wanted.sessionId)
           if (entry === null) return reply({ ok: true, value: null })
-          const kernel = kernelOfCold(c.get('sessionProjectionCache') as CachedSnapshotFace | undefined, entry.header)
+          const kernel = kernelOfCold(cachedFaceOf(c.get('sessionProjectionCache'), c.get('sessionProjections')), entry.header)
           return reply({
             ok: true,
-            value: valueOf(entry.state, false, wanted, kernel, entry.state, bounds.maxArchiveNodes, deps.cost),
+            value: valueOf(
+              entry.state,
+              false,
+              wanted,
+              kernel,
+              { detail: entry.state, recent: entry.state },
+              bounds.maxArchiveNodes,
+              deps.cost,
+            ),
           })
         } catch (err) {
           return failure('gateway/internal', err instanceof Error ? err.message : String(err))

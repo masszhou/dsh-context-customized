@@ -25,4 +25,5 @@ for (const path of files) {
 }
 delete manifest.scripts
 delete manifest.devDependencies
+delete manifest.devEngines
 writeFileSync(join(target, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')

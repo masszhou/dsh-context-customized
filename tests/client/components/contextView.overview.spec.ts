@@ -4,16 +4,19 @@ import { act, createElement as h, useState } from 'react'
 import { DICT_EN } from '../../../src/client/i18n'
 import { type OverviewAutoSteps, type SurfaceNode } from '../../../src/shared/types'
 import { TestClientCtx, TestLocale, asClientCtx } from '../helpers/harness'
-import { click, flush, mount, pinRect, query, queryAll, text, until, silenceWindowErrors, makeKit } from '../helpers/kit'
+import { blur, click, flush, focus, hover, mount, pinRect, query, queryAll, text, unhover, until, silenceWindowErrors, makeKit, assertElementCount, assertElementExists, assertElementHasClasses, assertElementMissing, assertElementTexts, assertTextIncludesAll, assertElementText } from '../helpers/kit'
+import { restoreLayout, stubClientSizes } from '../helpers/layout'
 import { buttonByText, makeView, mountRich, projectionsFor, settingsWith, T0, timeline, richTimeline } from './contextViewHarness'
 import { createContextSettings } from '../../../src/client/settings'
-import { type UseChatLike } from '../../../src/client/services'
 import { makeAgentHeads } from '../../../src/client/agentHeads'
 import { makeContextView, browserCapOf } from '../../../src/client/components/contextView'
 import { pickValue } from './browserHarness'
 
 describe('contextView.overview', () => {
 
+afterEach(() => {
+  restoreLayout()
+})
 
 function stepsTimeline(n: number) {
   return timeline({
@@ -62,20 +65,21 @@ describe('ContextView — overview face', () => {
     assert.equal(adaptive().className.includes('lc-gran-on'), false)
     assert.ok(overview().className.includes('lc-gran-on'))
     await click(overview())
-    assert.equal(queryAll(m.container, '.lc-bar').length, 3)
+    assertElementCount(m.container, '.lc-bar', 3)
     await m.unmount()
   })
 
   test('the overview face swaps the bars for a full-width ribbon with the same detail flow', async () => {
+    stubClientSizes({ 'lc-chart-scroll': { width: 400 } })
     const m = await mountRich('sv-overview-ribbon')
     await click(buttonByText(m.container, DICT_EN['timeline.overview']))
-    assert.equal(queryAll(m.container, '.lc-bar').length, 0)
+    assertElementCount(m.container, '.lc-bar', 0)
     assert.match(query(m.container, '.lc-chart-scroll').className, /lc-chart-fit/)
     const svg = query(m.container, '.lc-fit-svg')
     assert.equal(svg.getAttribute('viewBox'), '0 0 2 112')
-    assert.equal(query(m.container, '.lc-axis-top').textContent, '420')
-    assert.deepEqual(queryAll(m.container, '.lc-timeline-flag-label').map(f => f.textContent), ['2', '3'])
-    assert.deepEqual(queryAll(m.container, '.lc-turn-label').map(l => l.textContent), ['1', '0'])
+    assertElementText(m.container, '.lc-axis-top', '420')
+    assertElementTexts(m.container, '.lc-timeline-flag-label', ['2', '3'])
+    assertElementTexts(m.container, '.lc-turn-label', ['1', '0'])
 
     await click(query(m.container, '.lc-turn'))
     assert.ok(buttonByText(m.container, DICT_EN['gran.turn']).className.includes('lc-gran-on'))
@@ -107,23 +111,23 @@ describe('ContextView — overview face', () => {
   test('the configured step count mounts on the ribbon face; crossing it switches once, and a manual toggle-off sticks', async () => {
     const atThreshold = viewWith('100', 'sv-overview-auto', 100)
     const direct = await mount(h(atThreshold.View, atThreshold.props))
-    assert.equal(queryAll(direct.container, '.lc-bar').length, 0)
-    assert.ok(query(direct.container, '.lc-fit-svg'))
+    assertElementCount(direct.container, '.lc-bar', 0)
+    assertElementExists(direct.container, '.lc-fit-svg')
     assert.ok(buttonByText(direct.container, DICT_EN['timeline.overview']).className.includes('lc-gran-on'))
     await direct.unmount()
 
     const { View, props } = viewWith('100', 'sv-overview-auto-grow', 99)
     const m = await mount(h(View, props))
-    assert.equal(queryAll(m.container, '.lc-bar').length, 99)
+    assertElementCount(m.container, '.lc-bar', 99)
     await click(buttonByText(m.container, DICT_EN['timeline.dna']))
     await m.update(h(View, { ...props, useProjection: projectionsFor(stepsTimeline(100)) }))
-    assert.equal(queryAll(m.container, '.lc-bar').length, 0)
+    assertElementCount(m.container, '.lc-bar', 0)
     assert.ok(buttonByText(m.container, DICT_EN['timeline.overview']).className.includes('lc-gran-on'))
     assert.equal(buttonByText(m.container, DICT_EN['timeline.dna']).className.includes('lc-gran-on'), false)
     await click(buttonByText(m.container, DICT_EN['timeline.overview']))
-    assert.equal(queryAll(m.container, '.lc-bar').length, 100)
+    assertElementCount(m.container, '.lc-bar', 100)
     await m.update(h(View, { ...props, useProjection: projectionsFor(stepsTimeline(101)) }))
-    assert.equal(queryAll(m.container, '.lc-bar').length, 101)
+    assertElementCount(m.container, '.lc-bar', 101)
     await m.unmount()
   })
 
@@ -131,7 +135,7 @@ describe('ContextView — overview face', () => {
     for (const [choice, steps] of [['300', 100], ['off', 300]] as const) {
       const { View, props } = viewWith(choice, `sv-overview-auto-${choice}`, steps)
       const m = await mount(h(View, props))
-      assert.ok(queryAll(m.container, '.lc-bar').length > 0, `${choice} leaves the bars face on`)
+      assertElementExists(m.container, '.lc-bar', `${choice} leaves the bars face on`)
       assert.equal(query(m.container, '.lc-chart-scroll').className.includes('lc-chart-fit'), false)
       await m.unmount()
     }
@@ -141,11 +145,11 @@ describe('ContextView — overview face', () => {
     const { View, props } = viewWith('100', 'sv-overview-auto-sticky', 100)
     const m = await mount(h(View, props))
     await click(buttonByText(m.container, DICT_EN['timeline.overview']))
-    assert.equal(queryAll(m.container, '.lc-bar').length, 100)
+    assertElementCount(m.container, '.lc-bar', 100)
     await m.update(h(View, { ...props, sessionId: 'sv-overview-auto-other', useProjection: projectionsFor(stepsTimeline(3)) }))
-    assert.ok(queryAll(m.container, '.lc-bar').length > 0)
+    assertElementExists(m.container, '.lc-bar')
     await m.update(h(View, props))
-    assert.equal(queryAll(m.container, '.lc-bar').length, 100)
+    assertElementCount(m.container, '.lc-bar', 100)
     await m.unmount()
   })
 })
@@ -160,12 +164,12 @@ describe('ContextView — projection guards', () => {
 
     for (const props of [
       { sessionId: 'sv-none' },
-      { sessionId: '', useProjection: () => undefined },
-      { useProjection: () => undefined },
+      { sessionId: '', useProjection: () => {} },
+      { useProjection: () => {} },
     ]) {
       const m = await mount(h(View, props))
-      assert.equal(queryAll(m.container, '.lc-empty').length, 0, 'no text mask covers the cold layout')
-      assert.equal(queryAll(m.container, '.lc-deferred-skeleton').length, 0)
+      assertElementCount(m.container, '.lc-empty', 0, 'no text mask covers the cold layout')
+      assertElementCount(m.container, '.lc-deferred-skeleton', 0)
       assert.ok(queryAll(m.container, '.lc-loading-lane').length >= 2, 'the event and file lanes reserve their rows')
       assert.ok(query(m.container, '.lc-cols-main').children.length >= 2)
       for (const key of ['overview.title', 'stats.title', 'tokens.title', 'timing.title', 'timeline.title', 'browser.title', 'events.title', 'files.title'] as const) {
@@ -184,17 +188,16 @@ describe('ContextView — projection guards', () => {
     }
 
     const m = await mount(h(View, { useProjection: projectionsFor(timeline()) }))
-    assert.ok(text(m.container).includes(DICT_EN['overview.title']))
-    assert.ok(text(m.container).includes(DICT_EN.footer))
+    assertTextIncludesAll(text(m.container), [DICT_EN['overview.title'], DICT_EN.footer], 'the served projection keeps the tab frame and its footer')
     await m.unmount()
   })
 
   test('a cold read that settles without data surfaces the retryable failure, not a stall', async () => {
     vi.stubGlobal('fetch', () => Promise.resolve({ ok: false, status: 500, json: async () => null } as Response))
     const View = makeView(new TestClientCtx())
-    const m = await mount(h(View, { sessionId: 'sv-cold-fail', useProjection: () => undefined }))
+    const m = await mount(h(View, { sessionId: 'sv-cold-fail', useProjection: () => {} }))
     await until(() => text(m.container).includes(DICT_EN['detail.loadFailed']), 'the failure note never surfaced')
-    assert.equal(queryAll(m.container, '.lc-loading-lane, .lc-skel-plot').length, 0, 'the failure notes replace the placeholders')
+    assertElementCount(m.container, '.lc-loading-lane, .lc-skel-plot', 0, 'the failure notes replace the placeholders')
     await act(async () => {
       buttonByText(m.container, DICT_EN['detail.loadFailed']).click()
     })
@@ -203,10 +206,7 @@ describe('ContextView — projection guards', () => {
 
   test('a corrupt timeline is sanitized and the whole tab still renders empty-section states', async () => {
     const View = makeView(new TestClientCtx())
-    const m = await mount(h(View, {
-      sessionId: 'sv-garbage',
-      useProjection: projectionsFor(timeline(), {}),
-    }))
+    const m = await mount(h(View, { sessionId: 'sv-garbage', useProjection: projectionsFor(timeline(), {}) }))
     assert.ok(text(m.container).includes(DICT_EN['overview.title']))
     assert.ok(text(m.container).includes(DICT_EN['stats.title']))
     assert.ok(text(m.container).includes(DICT_EN['timeline.empty']))
@@ -215,7 +215,7 @@ describe('ContextView — projection guards', () => {
     assert.ok(text(m.container).includes(DICT_EN['footer']))
     assert.ok(m.container.querySelector('.lc-br-cats') !== null)
     const comp = queryAll(m.container, '.lc-card').find(c => text(c).includes(DICT_EN['overview.title']))
-    assert.ok(comp !== undefined && comp.querySelector('.lc-card-sub') === null)
+    assert.ok(comp?.querySelector('.lc-card-sub') === null)
     await m.unmount()
   })
 
@@ -232,8 +232,8 @@ describe('ContextView — projection guards', () => {
     }))
     assert.ok(text(m.container).includes(DICT_EN['overview.used']))
     const tokensCard = queryAll(m.container, '.lc-head > .lc-col-donut')[0]
-    assert.equal(query(tokensCard, '.lc-donut-center b').textContent, '350')
-    assert.equal(query(tokensCard, '.lc-card-rate').textContent, 'Cache Hit 66.66%')
+    assertElementText(tokensCard, '.lc-donut-center b', '350')
+    assertElementText(tokensCard, '.lc-card-rate', 'Cache Hit 66.66%')
     assert.ok(text(m.container).includes('m-only'))
     await m.unmount()
   })
@@ -245,15 +245,15 @@ describe('ContextView — the sidebar host', () => {
     const projections = projectionsFor(richTimeline())
 
     const tab = await mount(h(View, { useProjection: projections }))
-    assert.equal(queryAll(tab.container, '.lc-stats').length, 1, 'the tab keeps the context stats')
-    assert.equal(queryAll(tab.container, '.lc-pi-grid').length, 1, 'the tab keeps the plugin info')
+    assertElementCount(tab.container, '.lc-stats', 1, 'the tab keeps the context stats')
+    assertElementCount(tab.container, '.lc-pi-grid', 1, 'the tab keeps the plugin info')
     await tab.unmount()
 
     const panel = await mount(h(View, { host: 'sidebar', useProjection: projections }))
-    assert.equal(queryAll(panel.container, '.lc-stats').length, 0, 'the panel drops the context stats')
-    assert.equal(queryAll(panel.container, '.lc-pi-grid').length, 0, 'the panel drops the plugin info')
-    assert.equal(queryAll(panel.container, '.lc-head > .lc-card').length, 2, 'the head row keeps its two donut cards')
-    assert.equal(queryAll(panel.container, '.lc-head > .lc-col-donut').length, 2, 'token usage and timing')
+    assertElementCount(panel.container, '.lc-stats', 0, 'the panel drops the context stats')
+    assertElementCount(panel.container, '.lc-pi-grid', 0, 'the panel drops the plugin info')
+    assertElementCount(panel.container, '.lc-head > .lc-card', 2, 'the head row keeps its two donut cards')
+    assertElementCount(panel.container, '.lc-head > .lc-col-donut', 2, 'token usage and timing')
     await panel.unmount()
   })
 })
@@ -267,14 +267,10 @@ describe('ContextView — baseline gate', () => {
     }))
     assert.ok(m.container.querySelector('.lc-modal-backdrop') !== null)
     const card = query(m.container, '.lc-gate-card')
-    assert.ok(text(card).includes(DICT_EN['gate.title']))
-    assert.ok(text(card).includes('v0.1.1-rc.2'))
-    assert.ok(text(card).includes('v0.2.0-rc.2'))
-    assert.ok(text(m.container).includes(DICT_EN['overview.title']))
-    assert.ok(text(m.container).includes(DICT_EN['timeline.empty']))
-    assert.ok(text(m.container).includes(DICT_EN['events.empty']))
+    assertTextIncludesAll(text(card), [DICT_EN['gate.title'], 'v0.1.1-rc.2', 'v0.2.0-rc.2'], 'the gate card names the baseline and both versions')
+    assertTextIncludesAll(text(m.container), [DICT_EN['overview.title'], DICT_EN['timeline.empty'], DICT_EN['events.empty']], 'the gated tab still paints its empty sections')
     await click(buttonByText(m.container, DICT_EN['gate.ok']))
-    assert.equal(m.container.querySelector('.lc-modal-backdrop'), null)
+    assertElementMissing(m.container, '.lc-modal-backdrop')
     assert.ok(text(m.container).includes(DICT_EN['stats.title']))
     await m.unmount()
 
@@ -282,7 +278,7 @@ describe('ContextView — baseline gate', () => {
       sessionId: 'sv-gate-junk',
       useProjection: projectionsFor(timeline({ unsupported: { current: 7 } })),
     }))
-    assert.equal(junk.container.querySelector('.lc-modal-backdrop'), null)
+    assertElementMissing(junk.container, '.lc-modal-backdrop')
     assert.ok(text(junk.container).includes(DICT_EN['overview.title']))
     await junk.unmount()
   })
@@ -304,11 +300,11 @@ describe('ContextView — the agent network card\'s own session', () => {
     const m = await mount(h(View, { sessionId: 'sv-self', host: 'sidebar', useProjection: projectionsFor(richTimeline({ timing: TIMING })) }))
     const self = query(m.container, '.lc-agent-card.lc-agent-self')
     assert.equal(text(self).includes('Main Agent'), true)
-    assert.equal(query(self, '.lc-agent-meta-text').textContent, '6m27s · 3 steps')
+    assertElementText(self, '.lc-agent-meta-text', '6m27s · 3 steps')
     await m.unmount()
 
     const m2 = await mount(h(View, { sessionId: 'sv-self', host: 'sidebar', useProjection: projectionsFor(richTimeline()) }))
-    assert.equal(query(m2.container, '.lc-agent-self .lc-agent-meta-text').textContent, '3 steps')
+    assertElementText(m2.container, '.lc-agent-self .lc-agent-meta-text', '3 steps')
     await m2.unmount()
   })
 
@@ -316,7 +312,7 @@ describe('ContextView — the agent network card\'s own session', () => {
     const View = makeView(new TestClientCtx({ services: { sessions: selfOnly() } }))
     const m = await mount(h(View, { sessionId: 'sv-self', useProjection: projectionsFor(richTimeline({ timing: TIMING })) }))
 
-    assert.equal(queryAll(m.container, '.lc-agents').length, 0, 'no agent network on the Context tab')
+    assertElementCount(m.container, '.lc-agents', 0, 'no agent network on the Context tab')
     await m.unmount()
   })
 
@@ -390,14 +386,13 @@ describe('ContextView — locale and settings', () => {
     for (const [sessionId, ctx, shown, hidden] of cases) {
       const m = await mount(h(makeView(ctx), { sessionId, useProjection: projectionsFor(costed) }))
       await flush()
-      assert.ok(text(m.container).includes(shown), `${sessionId}: ${shown}`)
-      assert.ok(!text(m.container).includes(hidden), `${sessionId}: no ${hidden}`)
+      assert.ok(text(m.container).includes(shown) && !text(m.container).includes(hidden), `${sessionId}: ${shown}, never ${hidden}`)
       await m.unmount()
     }
   })
 
-  test('mount-time granularity/timeline/file-sort defaults come from the bound settings scope', async () => {
-    const settings = settingsWith({ defaultGranularity: 'turn', defaultTimelineMode: 'delta', defaultFileSort: 'path' })
+  test('mount-time granularity/timeline/metric/file-sort defaults come from the bound settings scope', async () => {
+    const settings = settingsWith({ defaultGranularity: 'turn', defaultTimelineMode: 'delta', defaultTimelineMetric: 'tps', defaultFileSort: 'path' })
     const View = makeView(new TestClientCtx(), settings)
     const m = await mount(h(View, {
       sessionId: 'sv-settings',
@@ -415,13 +410,13 @@ describe('ContextView — locale and settings', () => {
         { kind: 'tool', seq: 7, call: { name: 'read', argsRaw: JSON.stringify({ file_path: '/z.ts' }) } },
         { kind: 'tool', seq: 8, call: { name: 'read', argsRaw: JSON.stringify({ file_path: '/a.ts' }) } },
         { kind: 'tool', seq: 9, call: { name: 'read', argsRaw: JSON.stringify({ file_path: '/z.ts' }) } },
-      ] } })) as UseChatLike,
+      ] } })),
     }))
     assert.ok(buttonByText(m.container, DICT_EN['gran.turn']).className.includes('lc-gran-on'))
     assert.ok(buttonByText(m.container, DICT_EN['gran.delta']).className.includes('lc-gran-on'))
     assert.ok(buttonByText(m.container, DICT_EN['timeline.adaptive']).className.includes('lc-gran-on'), 'Adaptive follows the Delta default')
-    assert.ok(buttonByText(m.container, DICT_EN['timeline.duration']).className.includes('lc-gran-on'), 'the metric selector defaults to duration')
-    assert.equal(queryAll(m.container, '.lc-bar').length, 2)
+    assert.equal(query(m.container, '.lc-timeline-metric .lc-br-pick').dataset.value, 'tps', 'the metric picker rides the configured default')
+    assertElementCount(m.container, '.lc-bar', 2)
     assert.deepEqual(queryAll(m.container, '.lc-fa-row').map(r => r.title), ['/a.ts', '/z.ts'])
     await m.unmount()
   })
@@ -442,17 +437,12 @@ describe('ContextView — error boundary', () => {
         },
       }
       const View = makeView(new TestClientCtx(), flaky)
-      const m = await mount(h(View, {
-        sessionId: 'sv-err',
-        useProjection: projectionsFor(richTimeline()),
-      }))
-      assert.ok(text(m.container).includes(DICT_EN.error))
-      assert.ok(text(m.container).includes('boom-settings'))
+      const m = await mount(h(View, { sessionId: 'sv-err', useProjection: projectionsFor(richTimeline()) }))
+      assertTextIncludesAll(text(m.container), [DICT_EN.error, 'boom-settings'], 'the error card carries the settings failure')
 
       fail = false
       await click(query(m.container, '.lc-error-retry'))
-      assert.ok(text(m.container).includes(DICT_EN['overview.title']))
-      assert.ok(!text(m.container).includes(DICT_EN.error))
+      assert.ok(text(m.container).includes(DICT_EN['overview.title']) && !text(m.container).includes(DICT_EN.error), 'the retry rebuilds the tab and drops the error card')
       await m.unmount()
     } finally {
       silenceErrors()
@@ -480,11 +470,11 @@ describe('ContextView — the right Sidebar gate', () => {
     }
     const props = { sessionId: 's-gate', host: 'sidebar' as const, useProjection: projectionsFor(richTimeline()), useTabInfo }
     const m = await mount(h(View, props))
-    assert.equal(queryAll(m.container, '.lc-card').length, 0, 'nothing heavy renders while collapsed')
+    assertElementCount(m.container, '.lc-card', 0, 'nothing heavy renders while collapsed')
     assert.equal(m.container.childElementCount, 1, 'the stable root stays')
     expanded = true
     await m.update(h(View, props))
-    assert.ok(queryAll(m.container, '.lc-card').length > 0)
+    assertElementExists(m.container, '.lc-card')
     assert.ok(text(m.container).includes(DICT_EN['tokens.title']))
     await m.unmount()
     ctx.dispose()
@@ -498,7 +488,7 @@ describe('ContextView — the right Sidebar gate', () => {
       useTabInfo: () => ({ sidebar: { expanded: false }, tab: { visible: true } }),
     }
     const m = await mount(h(View, props))
-    assert.ok(queryAll(m.container, '.lc-card').length > 0, 'the float is on screen; visibility wins over the track')
+    assertElementExists(m.container, '.lc-card', 'the float is on screen; visibility wins over the track')
     await m.unmount()
     ctx.dispose()
   })
@@ -507,7 +497,7 @@ describe('ContextView — the right Sidebar gate', () => {
     const ctx = new TestClientCtx()
     const View = makeContextView(asClientCtx(ctx), kit, createContextSettings(), makeAgentHeads())
     const m = await mount(h(View, { sessionId: 's-gate2', host: 'sidebar', useProjection: projectionsFor(richTimeline()) }))
-    assert.ok(queryAll(m.container, '.lc-card').length > 0)
+    assertElementExists(m.container, '.lc-card')
     await m.unmount()
     ctx.dispose()
   })
@@ -517,16 +507,16 @@ describe('ContextView — the right Sidebar gate', () => {
     const View = makeContextView(asClientCtx(ctx), kit, createContextSettings(), makeAgentHeads())
     const props = { sessionId: 's-flip', host: 'sidebar' as const, useProjection: projectionsFor(richTimeline()) }
     const m = await mount(h(View, props))
-    assert.ok(queryAll(m.container, '.lc-card').length > 0)
+    assertElementExists(m.container, '.lc-card')
     function useTabInfo(): { tab: { visible: boolean } } {
       const [visible] = useState(true)
       return { tab: { visible } }
     }
     const seated = { ...props, useTabInfo }
     await m.update(h(View, seated))
-    assert.ok(queryAll(m.container, '.lc-card').length > 0)
+    assertElementExists(m.container, '.lc-card')
     await m.update(h(View, props))
-    assert.ok(queryAll(m.container, '.lc-card').length > 0)
+    assertElementExists(m.container, '.lc-card')
     await m.unmount()
     ctx.dispose()
   })
@@ -573,7 +563,7 @@ function bigTimeline() {
   }))
   const nodes: SurfaceNode[] = Array.from({ length: 200 }, (_, i) => ({
     seq: i + 1, cat: 'assistant', tokens: 10, text: `reply ${i}`,
-  })) as SurfaceNode[]
+  }))
   return timeline({ requests, nodes })
 }
 
@@ -582,7 +572,7 @@ function mountBig(sessionId: string) {
   return mount(h(View, {
     sessionId,
     useProjection: projectionsFor(bigTimeline()),
-    useChat: (selector => selector({ legacy: { nodes: [] } })) as UseChatLike,
+    useChat: (selector => selector({ legacy: { nodes: [] } })),
   }))
 }
 
@@ -595,7 +585,7 @@ describe('ContextView lazy DNA bands', () => {
       const dnaBars = queryAll(m.container, '.lc-bar-dna')
       assert.ok(dnaBars.length > 0, 'DNA bars render from the lazy accessor')
       assert.ok(dnaBars.length < 600, `only the window is assembled (${dnaBars.length})`)
-      assert.equal(queryAll(m.container, '.lc-cat-seg').length, 0)
+      assertElementCount(m.container, '.lc-cat-seg', 0)
 
       await act(async () => { buttonByText(m.container, kit.t('gran.delta')).click() })
       await flush()
@@ -639,22 +629,22 @@ describe('ContextView below-fold lazy mount', () => {
         events: [{ seq: 1, time: 1, kind: 'inject', tokens: 1 }],
         fileOps: [{ seq: 2, path: '/src/a.ts', kind: 'read', tool: 'read', err: false, added: 0, removed: 0 }],
       })),
-      useChat: (selector => selector({ legacy: { nodes: [] } })) as UseChatLike,
+      useChat: (selector => selector({ legacy: { nodes: [] } })),
     }))
     try {
-      assert.equal(queryAll(m.container, '.lc-loading-lane').length, 3, 'the three cards reserve their bodies')
-      assert.equal(queryAll(m.container, '.lc-events').length, 0)
-      assert.equal(queryAll(m.container, '.lc-fa-list').length, 0)
+      assertElementCount(m.container, '.lc-loading-lane', 3, 'the three cards reserve their bodies')
+      assertElementCount(m.container, '.lc-events', 0)
+      assertElementCount(m.container, '.lc-fa-list', 0)
       await act(async () => {
         for (const callback of observer.callbacks) callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
       })
       assert.equal(idle.length, 3)
       await act(async () => { for (const run of idle) run() })
       await flush()
-      assert.equal(queryAll(m.container, '.lc-loading-lane').length, 0)
-      assert.equal(queryAll(m.container, '.lc-events').length, 1)
-      assert.equal(queryAll(m.container, '.lc-fa-list').length, 1)
-      assert.equal(queryAll(m.container, '.lc-cmd-card').length, 1)
+      assertElementCount(m.container, '.lc-loading-lane', 0)
+      assertElementCount(m.container, '.lc-events', 1)
+      assertElementCount(m.container, '.lc-fa-list', 1)
+      assertElementCount(m.container, '.lc-cmd-card', 1)
 
       await m.unmount()
       const second = await mount(h(View, {
@@ -662,18 +652,137 @@ describe('ContextView below-fold lazy mount', () => {
         useProjection: projectionsFor(timeline({
           fileOps: [{ seq: 2, path: '/src/a.ts', kind: 'read', tool: 'read', err: false, added: 0, removed: 0 }],
         })),
-        useChat: (selector => selector({ legacy: { nodes: [] } })) as UseChatLike,
+        useChat: (selector => selector({ legacy: { nodes: [] } })),
       }))
       const pill = queryAll(second.container, '.lc-ledger-in-chips .lc-ledger-chip').find(el => text(el).startsWith(DICT_EN['files.kind.read']))
       assert.ok(pill !== undefined)
-      assert.equal(queryAll(second.container, '.lc-fa-list').length, 0, 'the card body waits for the mount')
+      assertElementCount(second.container, '.lc-fa-list', 0, 'the card body waits for the mount')
       await click(pill)
       await flush()
-      assert.equal(queryAll(second.container, '.lc-fa-list').length, 1, 'the jump mounts the lazy card')
+      assertElementCount(second.container, '.lc-fa-list', 1, 'the jump mounts the lazy card')
       await second.unmount()
     } finally {
       await m.unmount()
     }
   })
 })
+})
+
+describe('ContextView — Token strip window continuity', () => {
+  test('waits for a complete window, keeps the strip through head lag, and drops it on session change', async () => {
+    const View = makeView(new TestClientCtx())
+    const usage = { uncachedInputTokens: 300, outputTokens: 50, cacheReadTokens: 100, cacheWriteTokens: 0 }
+    const counts = richTimeline().counts
+    assert.ok(counts !== undefined)
+    const full = richTimeline({ droppedNodes: 0 })
+    const lagged = richTimeline({ droppedNodes: 0, counts: { ...counts, steps: counts.steps + 1 } })
+    const incomplete = richTimeline()
+    const laterUsage = { uncachedInputTokens: 300, outputTokens: 150, cacheReadTokens: 100, cacheWriteTokens: 0 }
+    const props = (sessionId: string, data: ReturnType<typeof richTimeline>, usageNow = usage) => ({
+      sessionId,
+      useProjection: projectionsFor(data, { tokenUsage: usageNow }),
+    })
+    const m = await mount(h(View, props('sv-token', incomplete)))
+    assertElementCount(m.container, '.lc-tstrip', 0, 'an incomplete node window paints no token strip')
+    await m.update(h(View, props('sv-token', full)))
+    assertElementCount(m.container, '.lc-tstrip', 1, 'the complete window paints the token strip')
+    const segs = queryAll(m.container, '.lc-tstrip-seg').length
+    assert.ok(segs > 0)
+    await m.update(h(View, props('sv-token', lagged)))
+    assertElementCount(m.container, '.lc-tstrip', 1, 'the strip stays while the live head leads the detail window')
+    assert.equal(queryAll(m.container, '.lc-tstrip-seg').length, segs)
+    const tokenCard = (): HTMLElement => queryAll(m.container, '.lc-head > .lc-col-donut')[0]
+    await m.update(h(View, props('sv-token', lagged, laterUsage)))
+    assertElementText(tokenCard(), '.lc-donut-center b', '450', 'the lagging card keeps the last complete token snapshot')
+    await m.update(h(View, props('sv-token', full, laterUsage)))
+    assertElementText(tokenCard(), '.lc-donut-center b', '550', 'the next complete window takes the live totals')
+    await m.update(h(View, props('sv-token-other', incomplete)))
+    assertElementCount(m.container, '.lc-tstrip', 0, 'a new session does not inherit the previous strip')
+    await m.unmount()
+  })
+})
+
+describe('ContextView — cross-card stats hover links', () => {
+  test('the three strong pairs highlight across the token and timing cards', async () => {
+    const View = makeView(new TestClientCtx())
+    const usage = { uncachedInputTokens: 300, outputTokens: 50, cacheReadTokens: 100, cacheWriteTokens: 0 }
+    const timing = {
+      wallMs: 60_000, ttftMs: 10_000, genMs: 20_000, reasoningMs: 10_000, textMs: 5_000, toolArgMs: 5_000,
+      calls: 2, toolsMs: 30_000, toolCalls: 2, tools: { pwsh: { calls: 2, ms: 30_000 } },
+    }
+    const spans = [
+      { kind: 'reasoning' as const, start: 1_000, end: 11_000 },
+      { kind: 'text' as const, start: 11_000, end: 16_000 },
+      { kind: 'toolarg' as const, start: 16_000, end: 21_000 },
+      { kind: 'tools' as const, start: 21_000, end: 51_000 },
+    ]
+    const current = {
+      system: 100, tools: 200, user: 300, inject: 50, skill: 0, assistant: 400,
+      assistantReasoning: 200, assistantAnswerTokens: 100, assistantCallTokens: 100, tool: 150, total: 1200,
+    }
+    const data = richTimeline({
+      droppedNodes: 0, timing, spans, current,
+      generatedReasoning: 10, generatedAnswerTokens: 10, generatedCallTokens: 10,
+    })
+    const m = await mount(h(View, { sessionId: 'sv-link', useProjection: projectionsFor(data, { tokenUsage: usage }) }))
+    try {
+      const cards = (): HTMLElement[] => queryAll(m.container, '.lc-head > .lc-col-donut')
+      const tokenCard = (): HTMLElement => cards()[0]
+      const timingCard = (): HTMLElement => cards()[1]
+      const rowOf = (card: HTMLElement, label: string): HTMLElement => {
+        const row = queryAll(card, '.lc-sl-row').find(r => r.querySelector('.lc-sl-label')?.textContent === label)
+        assert.ok(row !== undefined, label)
+        return row
+      }
+      const on = (card: HTMLElement, label: string): boolean => rowOf(card, label).className.includes('lc-sl-row-on')
+
+      await hover(rowOf(tokenCard(), 'Reasoning'))
+      assert.ok(on(timingCard(), 'Reasoning'), 'token reasoning lights timing reasoning')
+      assertElementHasClasses(timingCard(), '.lc-donut', ['lc-donut-dim'])
+      assertElementHasClasses(timingCard(), '.lc-tstrip-bar', ['lc-tstrip-dim'])
+      assert.ok(queryAll(timingCard(), '.lc-tstrip-seg-on').length > 0)
+      await unhover(query(tokenCard(), '.lc-sl'))
+      assert.ok(!on(timingCard(), 'Reasoning'))
+      assert.ok(!query(timingCard(), '.lc-donut').className.includes('lc-donut-dim'))
+
+      await hover(rowOf(timingCard(), 'Answers'))
+      assert.ok(on(tokenCard(), 'Answers'), 'timing answers lights token answers')
+      assertElementHasClasses(tokenCard(), '.lc-donut', ['lc-donut-dim'])
+      assertElementHasClasses(tokenCard(), '.lc-tstrip-bar', ['lc-tstrip-dim'])
+      assert.ok(queryAll(tokenCard(), '.lc-tstrip-seg-on').length > 0)
+      await unhover(query(timingCard(), '.lc-sl'))
+
+      await hover(rowOf(timingCard(), 'Tool runs'))
+      assert.ok(on(tokenCard(), 'Tool Calls'), 'timing tool runs lights token tool calls')
+      assert.ok(!on(tokenCard(), 'Tool Schemas'), 'token tool schemas share the key name but not the link')
+      await unhover(query(timingCard(), '.lc-sl'))
+
+      await hover(rowOf(tokenCard(), 'Tool Schemas'))
+      assert.ok(!on(timingCard(), 'Tool runs'), 'token tool schemas do not light timing tool runs')
+      assert.ok(!query(timingCard(), '.lc-donut').className.includes('lc-donut-dim'))
+      await unhover(query(tokenCard(), '.lc-sl'))
+
+      await hover(rowOf(tokenCard(), 'Tool Calls'))
+      assert.ok(on(timingCard(), 'Tool runs'), 'token tool calls light timing tool runs')
+      await unhover(query(tokenCard(), '.lc-sl'))
+      assert.ok(!on(timingCard(), 'Tool runs'))
+
+      await hover(rowOf(timingCard(), 'TTFT'))
+      assert.ok(!query(tokenCard(), '.lc-donut').className.includes('lc-donut-dim'))
+      await unhover(query(timingCard(), '.lc-sl'))
+
+      await focus(rowOf(tokenCard(), 'Reasoning'))
+      assert.ok(on(tokenCard(), 'Reasoning'), 'focus keeps the local card highlight')
+      assert.ok(!on(timingCard(), 'Reasoning'), 'focus does not drive the cross-card link')
+      await hover(rowOf(timingCard(), 'Answers'))
+      assert.ok(on(tokenCard(), 'Answers'), 'the pointer link overrides a stale local focus key')
+      assert.ok(!on(tokenCard(), 'Reasoning'))
+      await unhover(query(timingCard(), '.lc-sl'))
+      await blur(rowOf(tokenCard(), 'Reasoning'))
+      assert.ok(!on(tokenCard(), 'Reasoning'))
+      assert.ok(!on(timingCard(), 'Answers'))
+    } finally {
+      await m.unmount()
+    }
+  })
 })

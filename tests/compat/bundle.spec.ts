@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { runInThisContext } from 'node:vm'
 import { beforeAll, describe, test } from 'vitest'
 import { JSDOM } from 'jsdom'
 import React from 'react'
@@ -55,18 +56,17 @@ describe.skipIf(staging.artifactsMissing())('bundle smoke — the built lib/clie
     }
 
     ;(dom.window as unknown as { __ModuleLoader__: unknown }).__ModuleLoader__ = { load: (h: typeof handoff) => { handoff = h } }
-    new Function(readFileSync(join(staging.REPO, 'lib', 'client.js'), 'utf8'))()
+    runInThisContext(readFileSync(join(staging.REPO, 'lib', 'client.js'), 'utf8'))
     assert.ok(handoff !== null, 'bundle must register through __ModuleLoader__.load')
 
-    const removeFrom = <T,>(list: T[]) => (item: T) => () => {
+    const removeFrom = <T>(list: T[]) => (item: T) => () => {
       const i = list.indexOf(item)
       if (i >= 0) list.splice(i, 1)
     }
     const ctx: Record<string, unknown> = {
       get(name: string) {
         if (name === 'inputTriggers') return { registerSource: (s: { trigger: string }) => { state.sources.push(s); return removeFrom(state.sources)(s) } }
-        if (name === 'sessions') return { scope: () => undefined }
-        return undefined
+        if (name === 'sessions') return { scope: () => {} }
       },
       inject(_deps: string[], cb: (c: unknown) => void) {
         cb(ctx)
@@ -80,7 +80,7 @@ describe.skipIf(staging.artifactsMissing())('bundle smoke — the built lib/clie
         register: (ns: string, d: Record<string, Record<string, string>>) => { state.dicts.set(ns, d); return () => state.dicts.delete(ns) },
         bind: (ns: string) => (key: string, vars?: Record<string, string | number>) => {
           let s = state.dicts.get(ns)?.zh[key] ?? key
-          if (vars) for (const k in vars) s = s.replace('{' + k + '}', String(vars[k]))
+          if (vars) for (const k in vars) s = s.replace(`{${k}}`, String(vars[k]))
           return s
         },
       },
@@ -122,15 +122,29 @@ describe.skipIf(staging.artifactsMissing())('bundle smoke — the built lib/clie
   test('command lists chain their scrolling to the page', () => {
     const css = styleTags().map(tag => tag.textContent).join('\n')
     for (const selector of ['.lc-cmd-list', '.lc-cmd-progs-list']) {
-      assert.ok(css.includes(selector + '{'), `styles carry a ${selector} rule`)
-      const contained = new RegExp(selector.replaceAll('.', '\\.') + '[^{}]*\\{[^{}]*overscroll-behavior')
+      assert.ok(css.includes(`${selector}{`), `styles carry a ${selector} rule`)
+      const contained = new RegExp(`${selector.replaceAll('.', '\\.')}[^{}]*\\{[^{}]*overscroll-behavior`)
       assert.ok(!contained.test(css), `${selector} does not contain its scrolling`)
     }
   })
 
-  test('registrations: bilingual dictionaries, six slots, the /context trigger source', () => {
-    assert.ok(state.dicts.get('dsh-context')?.zh && state.dicts.get('dsh-context')?.en, 'bilingual dictionaries registered')
-    assert.equal(state.slots.length, 6, 'view tabs + assistant action + input overlay + insight page and sidebar entry slots')
+  test('below-fold list rows keep their laid-out height, so a repaint cannot move the page anchor', () => {
+    const css = styleTags().map(tag => tag.textContent).join('\n')
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => [match[1], match[2]] as const)
+    for (const className of ['.lc-event', '.lc-fa-row', '.lc-cmd-row']) {
+      const owner = new RegExp(`${className.replaceAll('.', '\\.')}(?![-\\w])`)
+      const touching = rules.filter(([selector]) => owner.test(selector))
+      assert.ok(touching.some(([, body]) => body.includes('display:flex')), `styles carry the ${className} row rule`)
+      for (const [selector, body] of touching) {
+        assert.ok(!body.includes('content-visibility'), `${selector.trim()} never skips its layout`)
+      }
+    }
+  })
+
+  test('registrations: bilingual dictionaries, seven slots, the /context trigger source', () => {
+    const dicts = state.dicts.get('dsh-context')
+    assert.ok(dicts !== undefined && Object.keys(dicts.zh).length > 0 && Object.keys(dicts.en).length > 0, 'bilingual dictionaries registered')
+    assert.equal(state.slots.length, 7, 'view tabs + assistant action + Session panel section + input overlay + insight page and sidebar entry slots')
     assert.equal(state.slots[0]?.[0], 'conversation.view')
     assert.equal(state.slots[0]?.[1].order, 20)
     assert.equal(state.slots[0]?.[1].label?.(), '上下文', 'tab label localized')
@@ -139,15 +153,19 @@ describe.skipIf(staging.artifactsMissing())('bundle smoke — the built lib/clie
     assert.equal(state.slots[1]?.[1].label?.(), '编队', 'fleet tab label localized')
     assert.equal(state.slots[2]?.[0], 'conversation.chat.assistant-actions')
     assert.equal(state.slots[2]?.[1].id, 'context-jump', 'jump action rides its own slot id')
-    assert.equal(state.slots[3]?.[0], 'conversation.input.overlay')
-    const overlayInject = state.slots[3]?.[1].inject
+    assert.equal(state.slots[3]?.[0], 'conversation.session.panel.section')
+    assert.equal(state.slots[3]?.[1].id, 'dsh-context', 'the section uses the plugin id')
+    assert.equal(state.slots[3]?.[1].order, 10, 'the section sits below Environment')
+    assert.equal(state.slots[3]?.[1].label?.(), '上下文', 'section title localized')
+    assert.equal(state.slots[4]?.[0], 'conversation.input.overlay')
+    const overlayInject = state.slots[4]?.[1].inject
     const overlayHooks = overlayInject?.('s1') as { hooks: { contextModal: { getSnapshot: unknown } } } | undefined
     assert.equal(typeof overlayHooks?.hooks.contextModal.getSnapshot, 'function', 'overlay hooks carry the modal store')
-    assert.equal(state.slots[4]?.[0], 'main', 'the insight page rides the layout\'s keyed main seat')
-    assert.equal(state.slots[4]?.[1].key, 'dsh-context', 'the page panel key is the plugin id')
-    assert.equal(state.slots[5]?.[0], 'sidebar.panellist', 'the insight entry rides the sidebar panel list')
-    assert.equal(state.slots[5]?.[1].id, 'dsh-context', 'the entry id addresses the main panel')
-    assert.equal(state.slots[5]?.[1].label?.(), '上下文洞察', 'the entry label localized')
+    assert.equal(state.slots[5]?.[0], 'main', 'the insight page rides the layout\'s keyed main seat')
+    assert.equal(state.slots[5]?.[1].key, 'dsh-context', 'the page panel key is the plugin id')
+    assert.equal(state.slots[6]?.[0], 'sidebar.panellist', 'the insight entry rides the sidebar panel list')
+    assert.equal(state.slots[6]?.[1].id, 'dsh-context', 'the entry id addresses the main panel')
+    assert.equal(state.slots[6]?.[1].label?.(), '上下文洞察', 'the entry label localized')
     assert.equal(state.sources.length, 1, '/context trigger source registered')
     assert.equal(state.sources[0]?.trigger, '/', 'trigger is the slash')
   })
@@ -200,7 +218,7 @@ describe('supported-set lockstep', () => {
   test('engines.dsh and the dsh peer floors admit every floor release and its line finals, and refuse the dropped 0.1.7 line', () => {
     const finals = versions.map(version => version.replace(/-(?:alpha|beta|rc)(?:\.\d+)?$/, ''))
     for (const range of [manifest.engines.dsh, ...['@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-session'].map(name => manifest.peerDependencies[name])]) {
-      for (const version of [...versions, ...finals, '0.2.2-alpha.3']) {
+      for (const version of [...versions, ...finals, '0.2.2-alpha.3', '0.3.0-alpha.1']) {
         assert.ok(satisfies(version, range), `${version} inside ${range}`)
       }
       for (const refused of ['0.1.7', '0.1.7-rc.2', '0.2.0-rc.1']) {

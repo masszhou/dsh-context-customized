@@ -34,7 +34,7 @@ export function makePluginInfo(kit: ViewKit, ctx: ClientCtx): () => ReactElement
           </a>
         </div>
         <div className="lc-pi-grid">
-          {row(<SiteMark icon={siDeepseek} />, t('plugin.name'), PLUGIN_NAME + ' (v' + PLUGIN_VERSION + ')')}
+          {row(<SiteMark icon={siDeepseek} />, t('plugin.name'), `${PLUGIN_NAME} (v${PLUGIN_VERSION})`)}
           {row(<SiteMark icon={siGithub} />, t('plugin.github'), PLUGIN_REPO_SHORT)}
           <button type="button" className="lc-pi-row lc-pi-row-btn group/pi" onClick={() => { openPluginSettings(ctx) }}>
             <div className="lc-pi-label"><IconSettings size={12} className="lc-pi-labelicon" />{t('plugin.settings')}</div>

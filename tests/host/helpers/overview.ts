@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import { watchOverviewRoute, OVERVIEW_ROUTE } from '../../../src/host/overview'
-import { buildRows as buildRowsOf } from '../../../src/host/overviewCorpus'
+import { buildRows as buildRowsOf, type HostSession } from '../../../src/host/overviewCorpus'
 import type { BackfillHandle } from '../../../src/host/backfill'
 import type { CachedSession, DurableIdentity, OverviewCache, StatHost } from '../../../src/host/overviewCache'
-import type { HostSession } from '../../../src/host/overviewCorpus'
 import type { CostSource } from '../../../src/host/cost'
 import { asRecord } from '../../../src/shared/decode'
-import { billedParts, RING_ORDER } from '../../../src/shared/categories'
 import type {
   ActivityDay,
   BackfillCoverage,
-  ContextTimeline,
   OverviewPage,
   OverviewProjectStat,
   OverviewSummary,
@@ -19,30 +16,33 @@ import type {
   OverviewValue,
   SessionCostUsage,
   Snapshot,
+  TimingDay,
   TimingTotals,
-  TokenUsage,
+  TokenPartTotals,
 } from '../../../src/shared/types'
 
 export interface RouteBox {
   fetch?: (request: Request) => Promise<Response>
 }
 
-export interface RouteReply {
+interface RouteReply {
   ok: boolean
   value?: OverviewValue
   error?: { code: string; message?: string }
 }
 
-export interface CallResult {
+interface CallResult {
   reply: RouteReply
   bytes: number
 }
 
-export type CallOutcome = CallResult | RouteReply
+type CallOutcome = CallResult | RouteReply
 
-export interface FakeOverviewCache extends OverviewCache {
+interface FakeOverviewCache extends OverviewCache {
   loadCalls: number
   refreshCalls: number
+  loadHosts: (StatHost | undefined)[]
+  refreshHosts: (StatHost | undefined)[]
   captureCalls: { ids: string[]; host: StatHost }[]
   saveCalls: number
   flushCalls: number
@@ -52,7 +52,7 @@ export interface FakeOverviewCache extends OverviewCache {
 export interface Harness {
   ctx: Context
   routes: Map<string, RouteBox>
-  dispose: () => void
+  dispose: () => Promise<void>
   warm: () => Promise<void>
   cache: FakeOverviewCache
   calls: { list: number; snapshot: string[]; cached: string[] }
@@ -74,7 +74,7 @@ export interface Harness {
     foldedAvailable: boolean
     foldedVersion: number
     foldedIds: string[] | null
-    workerFoldedIds: string[] | null
+    cachedFoldedIds: string[] | null
     foldCalls: number[]
     savedRecords: CachedSession[]
     cachedSessions: Map<string, HostSession>
@@ -116,9 +116,10 @@ export interface BootOptions {
   cachePath?: string
   foldedAvailable?: boolean
   noCache?: boolean
+  noColdFaces?: boolean
 }
 
-export const OPEN_COVERAGE: BackfillCoverage = {
+const OPEN_COVERAGE: BackfillCoverage = {
   complete: true,
   remaining: 0,
   failed: 0,
@@ -150,7 +151,7 @@ export function costOfUsage(usage: SessionCostUsage | null | undefined): number 
   return any ? total : null
 }
 
-export function numOf(value: unknown): number {
+function numOf(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
@@ -176,14 +177,14 @@ export function fakeBackfill(state: Harness['state']): BackfillHandle {
   }
   if (!state.foldedAvailable) return Object.assign(handle, base)
   return Object.assign(handle, base, {
-    foldedSince: (marker: number): { version: number; ids: string[] | null; workerIds: string[] | null } => {
+    foldedSince: (marker: number): { version: number; ids: string[] | null; cachedIds: string[] | null } => {
       state.foldCalls.push(marker)
-      if (marker === state.foldedVersion) return { version: state.foldedVersion, ids: [], workerIds: [] }
+      if (marker === state.foldedVersion) return { version: state.foldedVersion, ids: [], cachedIds: [] }
       const ids = state.foldedIds
-      const workerIds = state.workerFoldedIds
+      const cachedIds = state.cachedFoldedIds
       state.foldedIds = []
-      state.workerFoldedIds = []
-      return { version: state.foldedVersion, ids, workerIds }
+      state.cachedFoldedIds = []
+      return { version: state.foldedVersion, ids, cachedIds }
     },
   })
 }
@@ -201,7 +202,7 @@ export function fakeState(overrides: Partial<Harness['state']> = {}): Harness['s
     foldedAvailable: true,
     foldedVersion: 0,
     foldedIds: [],
-    workerFoldedIds: [],
+    cachedFoldedIds: [],
     foldCalls: [],
     savedRecords: [],
     cachedSessions: new Map(),
@@ -216,16 +217,19 @@ export function fakeState(overrides: Partial<Harness['state']> = {}): Harness['s
   }
 }
 
-export function fakeOverviewCache(state: Harness['state']): FakeOverviewCache {
+function fakeOverviewCache(state: Harness['state']): FakeOverviewCache {
   const cache: FakeOverviewCache = {
     loadCalls: 0,
     refreshCalls: 0,
+    loadHosts: [],
+    refreshHosts: [],
     captureCalls: [],
     saveCalls: 0,
     flushCalls: 0,
     disposeCalls: 0,
-    load: async (ids) => {
+    load: async (ids, _known, host) => {
       cache.loadCalls++
+      cache.loadHosts.push(host)
       const sessions = new Map<string, HostSession>()
       const identities = new Map<string, DurableIdentity | null>()
       const rebuild = new Set(state.diskRebuild)
@@ -245,8 +249,9 @@ export function fakeOverviewCache(state: Harness['state']): FakeOverviewCache {
       }
       return { warm, identities: new Map(state.cachedIdentities), rebuild: new Set(state.diskRebuild) }
     },
-    refresh: async (ids, known) => {
+    refresh: async (ids, known, host) => {
       cache.refreshCalls++
+      cache.refreshHosts.push(host)
       const identities = new Map<string, DurableIdentity | null>()
       for (const id of ids) {
         const current = known.get(id)
@@ -322,6 +327,8 @@ export function timelineOf(options: {
   maxOutputTokens?: number
   model?: string
   timing?: TimingTotals
+  timingDays?: Record<string, TimingDay>
+  tokenDays?: Record<string, TokenPartTotals>
 } = {}): Record<string, unknown> {
   return {
     ok: true,
@@ -332,6 +339,8 @@ export function timelineOf(options: {
     counts: { turns: options.turns ?? 2, steps: options.steps ?? 3, injects: 0, compactions: 0, prunes: 0 },
     ...(options.cost === undefined ? {} : { cost: options.cost }),
     ...(options.timing === undefined ? {} : { timing: options.timing }),
+    ...(options.timingDays === undefined ? {} : { timingDays: options.timingDays }),
+    ...(options.tokenDays === undefined ? {} : { tokenDays: options.tokenDays }),
     ...(options.lastUser === undefined ? {} : { lastUser: options.lastUser }),
     generatedReasoning: 5,
     generatedAnswerTokens: 7,
@@ -354,7 +363,21 @@ export function timingOf(wallMs: number, toolCalls: number, toolsMs: number): Ti
   }
 }
 
-export function dayOf(tokens: number, requests: number, options: { cost?: SessionCostUsage; turns?: number; toolCalls?: number; toolsMs?: number; wallMs?: number; skills?: string[]; tools?: string[]; cmds?: string[] } = {}): ActivityDay {
+export function timingDayOf(wallMs: number, toolCalls: number, toolsMs: number): TimingDay {
+  const { tools: _tools, ...day } = timingOf(wallMs, toolCalls, toolsMs)
+  return { ...day, toolBusyMs: day.toolBusyMs ?? 0 }
+}
+
+export function dayOf(tokens: number, requests: number, options: {
+  cost?: SessionCostUsage
+  turns?: number
+  toolCalls?: number
+  toolsMs?: number
+  wallMs?: number
+  skills?: string[]
+  tools?: string[]
+  cmds?: string[]
+} = {}): ActivityDay {
   return {
     tokens,
     requests,
@@ -373,12 +396,7 @@ export function boot(options: BootOptions = {}): Promise<Harness> {
   const ctx = new Context()
   const routes = new Map<string, RouteBox>()
   const calls = { list: 0, snapshot: [] as string[], cached: [] as string[] }
-  const cacheMode = {
-    throwCached: false,
-    throwSnapshot: false,
-    values: options.values ?? {},
-    liveValues: options.liveValues ?? {},
-  }
+  const cacheMode = { throwCached: false, throwSnapshot: false, values: options.values ?? {}, liveValues: options.liveValues ?? {} }
   const state: Harness['state'] = {
     records: options.records ?? [],
     liveSeq: options.liveSeq ?? {},
@@ -391,7 +409,7 @@ export function boot(options: BootOptions = {}): Promise<Harness> {
     foldedAvailable: options.foldedAvailable ?? true,
     foldedVersion: 0,
     foldedIds: [],
-    workerFoldedIds: [],
+    cachedFoldedIds: [],
     foldCalls: [],
     savedRecords: [],
     cachedSessions: new Map(),
@@ -417,15 +435,19 @@ export function boot(options: BootOptions = {}): Promise<Harness> {
       return options.listSessions === undefined ? state.records : options.listSessions()
     },
   })
-  ctx.provide('sessionProjectionCache', {
-    cachedSnapshot: (header: { id?: string }) => {
-      if (cacheMode.throwCached) throw new Error('cache read failed')
-      const id = typeof header?.id === 'string' ? header.id : ''
-      calls.cached.push(id)
-      if (options.cacheUndefined === true) return undefined
-      return { asOfSeq: 5, values: cacheMode.values[id] ?? {} }
-    },
-  })
+  if (options.noColdFaces === true) {
+    ctx.provide('sessionProjectionCache', {})
+  } else {
+    ctx.provide('sessionProjectionCache', {
+      cachedSnapshot: (header: { id?: string }) => {
+        if (cacheMode.throwCached) throw new Error('cache read failed')
+        const id = typeof header?.id === 'string' ? header.id : ''
+        calls.cached.push(id)
+        if (options.cacheUndefined === true) return
+        return { asOfSeq: 5, values: cacheMode.values[id] ?? {} }
+      },
+    })
+  }
   if (options.sessionsWithoutGet === true) {
     ctx.provide('sessions', {})
   } else if (options.sessionsGetThrows === true) {
@@ -441,7 +463,7 @@ export function boot(options: BootOptions = {}): Promise<Harness> {
     snapshot: (session: unknown) => {
       if (cacheMode.throwSnapshot) throw new Error('snapshot read failed')
       const id = asRecord(session)?.id
-      if (typeof id !== 'string') return undefined
+      if (typeof id !== 'string') return
       calls.snapshot.push(id)
       return { asOfSeq: 1, values: cacheMode.liveValues[id] ?? {} }
     },
@@ -470,16 +492,7 @@ export function boot(options: BootOptions = {}): Promise<Harness> {
       await new Promise(resolve => setTimeout(resolve, 1))
     }
     assert.ok(routes.has(OVERVIEW_ROUTE), 'the overview route registered')
-    return {
-      ctx,
-      routes,
-      dispose,
-      warm: (dispose as unknown as { warm: () => Promise<void> }).warm,
-      cache: cache as FakeOverviewCache,
-      calls,
-      cacheMode,
-      state,
-    }
+    return { ctx, routes, dispose, warm: () => dispose.warm(), cache: cache as FakeOverviewCache, calls, cacheMode, state }
   })()
 }
 
@@ -498,7 +511,7 @@ function withWideRange(body: unknown): unknown {
 
 export async function call(harness: Harness, body: unknown): Promise<CallResult> {
   const route = harness.routes.get(OVERVIEW_ROUTE)
-  assert.ok(route !== undefined && route.fetch !== undefined)
+  assert.ok(route?.fetch !== undefined)
   const payload = withWideRange(body)
   const response = await route.fetch(new Request(`http://dsh.test${OVERVIEW_ROUTE}`, {
     method: 'POST',
@@ -547,40 +560,3 @@ export function revisionOf(result: CallOutcome): string {
   assert.ok(reply.value !== undefined)
   return reply.value.revision
 }
-
-export function tokenPartsOf(timeline: ContextTimeline, usage: SessionCostUsage): { key: string; value: number }[] {
-  const totals = usageTotalsOf(usage)
-  return billedParts(timeline.current, null, totals, {
-    reasoning: timeline.generatedReasoning,
-    answers: timeline.generatedAnswerTokens,
-    calls: timeline.generatedCallTokens,
-  })
-    .filter(part => Number.isFinite(part.value) && part.value > 0)
-    .map(part => ({ key: part.key, value: part.value }))
-}
-
-export function usageTotalsOf(usage: SessionCostUsage): TokenUsage {
-  const totals = { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }
-  for (const provider of Object.keys(usage)) {
-    const models = asRecord(usage[provider])
-    if (models === null) continue
-    for (const model of Object.keys(models)) {
-      const periods = asRecord(models[model])
-      if (periods === null) continue
-      for (const period of ['peak', 'off'] as const) {
-        const bucket = asRecord(periods[period])
-        if (bucket === null) continue
-        totals.uncachedInputTokens += numOf(bucket.uncached)
-        totals.cacheReadTokens += numOf(bucket.cacheRead)
-        totals.cacheWriteTokens += numOf(bucket.cacheWrite)
-        totals.outputTokens += numOf(bucket.output)
-      }
-    }
-  }
-  return totals
-}
-
-export function sortedParts(parts: readonly { key: string; value: number }[]): { key: string; value: number }[] {
-  return [...parts].sort((left, right) => RING_ORDER.indexOf(left.key) - RING_ORDER.indexOf(right.key))
-}
-

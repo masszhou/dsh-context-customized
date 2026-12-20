@@ -2,8 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { parentPort, Worker, type MessagePort } from 'node:worker_threads'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { Config } from './config'
-import type { ActivityState } from './activity'
-import { createContextActivityDefinition } from './activity'
+import { createContextActivityDefinition, type ActivityState } from './activity'
 import type { WiredProjection } from './projection'
 import { asRecord } from './record'
 import type { TimelineState } from './foldState'
@@ -15,6 +14,12 @@ export interface FoldedOverview {
   lastPromptAt: number
   blank: boolean
   title?: string
+}
+
+export function foldOverview(config: Config, events: readonly SessionEvent[]): FoldedOverview {
+  const folder = new OverviewFolder(config)
+  folder.apply(events)
+  return folder.end()
 }
 
 export interface FoldPool {
@@ -120,10 +125,7 @@ interface FoldPoolOptions {
 }
 
 function spawnFoldWorker(): Worker {
-  return new Worker(FOLD_WORKER_BOOTSTRAP, {
-    eval: true,
-    workerData: { entry: fileURLToPath(new URL('./index.js', import.meta.url)) },
-  })
+  return new Worker(FOLD_WORKER_BOOTSTRAP, { eval: true, workerData: { entry: fileURLToPath(new URL('./index.js', import.meta.url)) } })
 }
 
 export function createFoldPool(spawnWorker: () => Worker = spawnFoldWorker, options: FoldPoolOptions = {}): FoldPool {

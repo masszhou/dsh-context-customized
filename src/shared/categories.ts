@@ -1,4 +1,4 @@
-import type { Category, ContextBreakdown, RequestRecord, Snapshot, TokenUsage } from './types'
+import { TOKEN_PART_KEYS, type Category, type ContextBreakdown, type RequestRecord, type Snapshot, type TokenPartKey, type TokenUsage } from './types'
 
 export interface PartsPart {
   key: string
@@ -24,9 +24,9 @@ export const CAT_COLOR = Object.fromEntries(CATS.map(c => [c.key, c.color])) as 
 export const MESSAGE_CATS: readonly (Category | 'system' | 'tools')[] = ['user', 'inject', 'skill', 'assistant', 'tool']
 
 export function partsOf(breakdown: Snapshot['current'] | RequestRecord): PartsPart[] {
-  return CATS.map((c) => {
-    return { key: c.key, color: c.color, value: breakdown[c.key] || 0 }
-  })
+  return CATS.map(c => (
+    { key: c.key, color: c.color, value: breakdown[c.key] || 0 }
+  ))
 }
 
 export function officialParts(
@@ -34,9 +34,13 @@ export function officialParts(
   breakdown: ContextBreakdown | null,
 ): PartsPart[] {
   const foldSurface = current.user + current.inject + current.skill + current.assistant + current.tool
-  const system = breakdown?.systemTokens ?? current.system
+  let system = breakdown?.systemTokens ?? current.system
+  let messages = breakdown?.messageTokens ?? foldSurface
+  if (breakdown?.messageTokens !== undefined && current.system > system) {
+    messages = Math.max(0, messages - (current.system - system))
+    system = current.system
+  }
   const tools = breakdown?.toolsTokens ?? current.tools
-  const messages = breakdown?.messageTokens ?? foldSurface
   const shares: Record<string, number> = { system, tools }
   if (foldSurface > 0) {
     let assigned = 0
@@ -77,27 +81,35 @@ const ANSWERS_COLOR = 'var(--color-pink-500)'
 const countOf = (value: number | undefined): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0
 
-export const RING_ORDER: readonly string[] = ['system', 'tools', 'user', 'inject', 'skill', 'toolCalls', 'thinking', 'answers']
+export const RING_ORDER: readonly TokenPartKey[] = TOKEN_PART_KEYS
 
 export const RING_COLOR: Record<string, string> = {
   ...CAT_COLOR,
   toolCalls: CAT_COLOR.tool,
   thinking: THINKING_COLOR,
   answers: ANSWERS_COLOR,
+  unattributed: 'var(--color-gray-400)',
 }
 
-interface GeneratedTokens {
+export interface GeneratedTokens {
   reasoning?: number
   answers?: number
   calls?: number
 }
 
-export function billedParts(
+export interface BilledLedger {
+  parts: PartsPart[]
+  prompt: PartsPart[]
+  promptAssistant: { thinking: number; answers: number; calls: number }
+  output: { thinking: number; answers: number; calls: number }
+}
+
+export function billedLedger(
   current: Snapshot['current'],
   breakdown: ContextBreakdown | null,
   usage: TokenUsage,
   generated: GeneratedTokens = {},
-): PartsPart[] {
+): BilledLedger {
   const input = usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
   const output = countOf(usage.outputTokens)
   const estimated = officialParts(current, breakdown)
@@ -116,7 +128,7 @@ export function billedParts(
   let promptAnswers = 0
   let promptCalls = 0
   let promptToolResults = 0
-  const parts: PartsPart[] = []
+  const promptParts: PartsPart[] = []
   for (const p of prompt) {
     if (p.key === 'assistant') {
       const nonCall = liveContent > 0
@@ -128,7 +140,7 @@ export function billedParts(
       continue
     }
     if (p.key === 'tool') promptToolResults = p.value
-    parts.push(p)
+    promptParts.push(p)
   }
   const genThinking = Math.min(genReasoning, output)
   const nonThinking = output - genThinking
@@ -144,9 +156,24 @@ export function billedParts(
   } else {
     outCalls = nonThinking
   }
-  return [
-    ...parts.map(p => p.key === 'tool' ? { ...p, key: 'toolCalls', value: promptToolResults + promptCalls + outCalls } : p),
+  const parts: PartsPart[] = [
+    ...promptParts.map(p => p.key === 'tool' ? { ...p, key: 'toolCalls', value: promptToolResults + promptCalls + outCalls } : p),
     { key: 'thinking', color: THINKING_COLOR, value: promptThinking + outThinking },
     { key: 'answers', color: ANSWERS_COLOR, value: promptAnswers + outAnswers },
   ]
+  return {
+    parts,
+    prompt,
+    promptAssistant: { thinking: promptThinking, answers: promptAnswers, calls: promptCalls },
+    output: { thinking: outThinking, answers: outAnswers, calls: outCalls },
+  }
+}
+
+export function billedParts(
+  current: Snapshot['current'],
+  breakdown: ContextBreakdown | null,
+  usage: TokenUsage,
+  generated: GeneratedTokens = {},
+): PartsPart[] {
+  return billedLedger(current, breakdown, usage, generated).parts
 }

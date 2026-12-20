@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { deltaBandsOf, deltaTotalsOf, dnaBaseLabel, dnaDeltaMaximaOf, dnaOf, timelineBandsOf, type TimelineBand } from '../../src/client/dna'
 import { CAT_COLOR } from '../../src/client/categories'
-import { makeKit, surfaceNode } from './helpers/kit'
-import { assemble, type Assembled } from '../../src/shared/assemble'
+import { assembled, makeKit, surfaceNode } from './helpers/kit'
+import { assemble } from '../../src/shared/assemble'
 import { type ContextHeaders, type ContextTimeline, type HeaderRecord, type HeaderTool, type RequestRecord, type SurfaceNode, type SystemPromptNode } from '../../src/shared/types'
 import { createContextSettings, overviewThresholdOf, type SettingsField, type SettingsScopeLike } from '../../src/client/settings'
 import { fromPartyOf, includesAgent, initialsOf, avatarLabelsOf, avatarLabelOf, kindGroupOf, nameOfParty, NAME_PARTY_PREFIX, previewOf, settledToneOf, UNKNOWN_PARTY } from '../../src/client/commsModel'
@@ -13,9 +13,7 @@ import { type CommsRow } from '../../src/client/fleetDetail'
 
 describe('dna', () => {
 
-function asm(over: Partial<Assembled>): Assembled {
-  return { live: true, header: null, system: null, nodes: [], missingLive: 0, approximate: false, ...over }
-}
+const asm = assembled
 
 function header(over: Partial<HeaderRecord>): HeaderRecord {
   return { seq: 10, time: 9000, tools: [], ...over }
@@ -28,7 +26,6 @@ function system(over: Partial<SystemPromptNode> = {}): SystemPromptNode {
 function tool(name: string, tokens: number): HeaderTool {
   return { name, tokens }
 }
-
 
 describe('dnaOf', () => {
   test('empty context yields no bands; an epoch without a system prompt yields tool bands only', () => {
@@ -167,7 +164,6 @@ describe('deltaBandsOf', () => {
   })
 })
 
-
 describe('deltaTotalsOf', () => {
   const band = (key: string, tokens: number): TimelineBand => ({ key, cat: 'assistant', tokens, off: 0, color: CAT_COLOR.assistant, node: { seq: 1, cat: 'assistant', tokens } })
 
@@ -182,7 +178,6 @@ describe('deltaTotalsOf', () => {
     assert.deepEqual(deltaTotalsOf([], [band('a', 0)]), { up: 0, down: 0 })
   })
 })
-
 
 describe('dnaDeltaMaximaOf', () => {
   const nodeOf = (seq: number, tokens: number, cat: SurfaceNode['cat'] = 'assistant'): SurfaceNode => surfaceNode({ seq, tokens, cat })
@@ -217,48 +212,25 @@ describe('dnaDeltaMaximaOf', () => {
     assert.deepEqual(dnaDeltaMaximaOf(timeline(), null, []), { up: 0, down: 0 })
   })
 
-  test('matches the band fold on a plain growing surface', () => {
-    const data = timeline({ nodes: [nodeOf(1, 50), nodeOf(2, 70), nodeOf(3, 20, 'tool'), nodeOf(4, 90)] })
-    const requests = [reqAt(1), reqAt(2), reqAt(3), reqAt(4), reqAt(4)]
-    assert.deepEqual(dnaDeltaMaximaOf(data, null, requests), reference(data, null, requests))
-  })
-
-  test('matches the band fold across system prompt refreshes, including zero-token epochs', () => {
-    const data = timeline({
-      nodes: [nodeOf(1, 50), nodeOf(2, 30), nodeOf(3, 80)],
-      systems: [system({ seq: 1, tokens: 100 }), system({ seq: 3, tokens: 0 }), system({ seq: 5, tokens: 140 })],
-    })
-    const requests = [reqAt(1), reqAt(3), reqAt(5), reqAt(6), reqAt(9)]
-    assert.deepEqual(dnaDeltaMaximaOf(data, null, requests), reference(data, null, requests))
-    const refunded = timeline({
-      nodes: [nodeOf(1, 50)],
-      systems: [system({ seq: 1, tokens: 100 }), system({ seq: 3, tokens: -40 })],
-    })
-    assert.deepEqual(dnaDeltaMaximaOf(refunded, null, [reqAt(2), reqAt(4)]), reference(refunded, null, [reqAt(2), reqAt(4)]))
-  })
-
-  test('matches the band fold across header epochs with changing tool schemas', () => {
-    const data = timeline({ nodes: [nodeOf(2, 40), nodeOf(4, 60, 'user'), nodeOf(6, 25, 'tool')] })
-    const headers: ContextHeaders = { headers: [header({ seq: 1, tools: [tool('bash', 30), tool('read', 12)] }), header({ seq: 5, tools: [tool('bash', 44)] })] }
-    const requests = [reqAt(1), reqAt(2), reqAt(5), reqAt(6), reqAt(7)]
-    assert.deepEqual(dnaDeltaMaximaOf(data, headers, requests), reference(data, headers, requests))
+  test('matches the band fold on plain, refreshed, header-epoch, and fallback surfaces', () => {
+    const scenarios: [string, ContextTimeline, ContextHeaders | null, RequestRecord[]][] = [
+      ['plain growing surface', timeline({ nodes: [nodeOf(1, 50), nodeOf(2, 70), nodeOf(3, 20, 'tool'), nodeOf(4, 90)] }), null, [reqAt(1), reqAt(2), reqAt(3), reqAt(4), reqAt(4)]],
+      ['system prompt refreshes', timeline({ nodes: [nodeOf(1, 50), nodeOf(2, 30), nodeOf(3, 80)], systems: [system({ seq: 1, tokens: 100 }), system({ seq: 3, tokens: 0 }), system({ seq: 5, tokens: 140 })] }), null, [reqAt(1), reqAt(3), reqAt(5), reqAt(6), reqAt(9)]],
+      ['refunded system prompt', timeline({ nodes: [nodeOf(1, 50)], systems: [system({ seq: 1, tokens: 100 }), system({ seq: 3, tokens: -40 })] }), null, [reqAt(2), reqAt(4)]],
+      ['header epochs with changing tools', timeline({ nodes: [nodeOf(2, 40), nodeOf(4, 60, 'user'), nodeOf(6, 25, 'tool')] }), { headers: [header({ seq: 1, tools: [tool('bash', 30), tool('read', 12)] }), header({ seq: 5, tools: [tool('bash', 44)] })] }, [reqAt(1), reqAt(2), reqAt(5), reqAt(6), reqAt(7)]],
+      ['archive fallback', timeline({ nodes: [nodeOf(5, 40)], archive: [{ ...nodeOf(1, 70), gone: 4 }] }), null, [reqAt(1), reqAt(2), reqAt(5)]],
+      ['unsorted nodes fallback', timeline({ nodes: [nodeOf(3, 20), nodeOf(1, 50), nodeOf(2, 70)] }), null, [reqAt(1), reqAt(2), reqAt(5)]],
+      ['non-monotonic requests fallback', timeline({ nodes: [nodeOf(1, 50), nodeOf(2, 70)] }), null, [reqAt(3), reqAt(2), reqAt(1)]],
+    ]
+    for (const [label, data, headers, requests] of scenarios) {
+      assert.deepEqual(dnaDeltaMaximaOf(data, headers, requests), reference(data, headers, requests), label)
+    }
   })
 
   test('a negative node token falls back to the exact band fold instead of the surface fast path', () => {
     const data = timeline({ nodes: [nodeOf(1, 50), nodeOf(2, -30), nodeOf(3, 70)] })
     const requests = [reqAt(1), reqAt(2), reqAt(3)]
     assert.deepEqual(dnaDeltaMaximaOf(data, null, requests), reference(data, null, requests))
-  })
-
-  test('an archive, unsorted nodes, or non-monotonic requests fall back to the exact band fold', () => {
-    const archived = timeline({ nodes: [nodeOf(5, 40)], archive: [{ ...nodeOf(1, 70), gone: 4 }] })
-    const requests = [reqAt(1), reqAt(2), reqAt(5)]
-    assert.deepEqual(dnaDeltaMaximaOf(archived, null, requests), reference(archived, null, requests))
-    const unsorted = timeline({ nodes: [nodeOf(3, 20), nodeOf(1, 50), nodeOf(2, 70)] })
-    assert.deepEqual(dnaDeltaMaximaOf(unsorted, null, requests), reference(unsorted, null, requests))
-    const backwards = timeline({ nodes: [nodeOf(1, 50), nodeOf(2, 70)] })
-    const descending = [reqAt(3), reqAt(2), reqAt(1)]
-    assert.deepEqual(dnaDeltaMaximaOf(backwards, null, descending), reference(backwards, null, descending))
   })
 
   test('a removed negative-token tool lands its refund on the up arm like the band fold', () => {
@@ -291,7 +263,6 @@ describe('dnaDeltaMaximaOf', () => {
     assert.deepEqual(dnaDeltaMaximaOf(data, headers, requests), reference(data, headers, requests))
   })
 })
-
 
 describe('dnaDeltaMaximaOf randomized parity', () => {
   const current = { system: 0, tools: 0, user: 0, inject: 0, skill: 0, assistant: 0, tool: 0, total: 0 }
@@ -409,6 +380,7 @@ describe('createContextSettings defaults', () => {
       placement: 'all',
       granularity: 'step',
       mode: 'total',
+      metric: 'duration',
       deltaBase: 'step',
       toolSort: 'count',
       fileSort: 'lines',
@@ -416,6 +388,7 @@ describe('createContextSettings defaults', () => {
       overviewAutoSteps: '100',
       overviewRange: '30d',
       fleetTab: 'show',
+      sessionPanelCard: 'show',
       promptPrefix: '',
       promptSuffix: '',
       writable: false,
@@ -461,6 +434,8 @@ describe('set', () => {
     assert.equal(s.overviewAutoSteps(), 'off')
     s.set('defaultOverviewRange', 'today')
     assert.equal(s.defaultOverviewRange(), 'today')
+    s.set('defaultTimelineMetric', 'none')
+    assert.equal(s.defaultTimelineMetric(), 'none')
     s.attach(new TestSettingsScope({ status: 'ready', value: { defaultPlacement: 'hide' }, writable: true }))
     assert.equal(s.defaultPlacement(), 'hide')
     s.set('defaultPlacement', 'all')
@@ -506,6 +481,8 @@ describe('set', () => {
       ['insightsEntry', 'show', 'hide', 'hide', s => s.insightsEntry()],
       ['fleetTab', 'hide', undefined, 'show', s => s.fleetTab()],
       ['fleetTab', 'show', 'hide', 'hide', s => s.fleetTab()],
+      ['sessionPanelCard', 'hide', undefined, 'show', s => s.sessionPanelCard()],
+      ['sessionPanelCard', 'show', 'hide', 'hide', s => s.sessionPanelCard()],
     ]
     for (const [field, picked, truth, expected, read] of cases) {
       const s = createContextSettings()
@@ -548,6 +525,7 @@ describe('attach', () => {
         defaultPlacement: 'sidebar',
         defaultGranularity: 'turn',
         defaultTimelineMode: 'delta',
+        defaultTimelineMetric: 'tps',
         defaultDeltaBase: 'turn',
         defaultToolSort: 'name',
         defaultFileSort: 'path',
@@ -555,6 +533,7 @@ describe('attach', () => {
         overviewAutoSteps: '300',
         defaultOverviewRange: '7d',
         fleetTab: 'hide',
+        sessionPanelCard: 'hide',
         promptPrefix: 'Be terse.',
         promptSuffix: 'Sign as Atlas.',
       },
@@ -566,6 +545,7 @@ describe('attach', () => {
       placement: 'sidebar',
       granularity: 'turn',
       mode: 'delta',
+      metric: 'tps',
       deltaBase: 'turn',
       toolSort: 'name',
       fileSort: 'path',
@@ -573,6 +553,7 @@ describe('attach', () => {
       overviewAutoSteps: '300',
       overviewRange: '7d',
       fleetTab: 'hide',
+      sessionPanelCard: 'hide',
       promptPrefix: 'Be terse.',
       promptSuffix: 'Sign as Atlas.',
       writable: true,
@@ -580,18 +561,20 @@ describe('attach', () => {
     const defaults = createContextSettings()
     defaults.attach(new TestSettingsScope({
       status: 'ready',
-      value: { defaultPlacement: 'all', defaultGranularity: 'step', defaultTimelineMode: 'total', defaultDeltaBase: 'step', defaultToolSort: 'count', defaultFileSort: 'lines', insightsEntry: 'show', overviewAutoSteps: '200', defaultOverviewRange: '7d' },
+      value: { defaultPlacement: 'all', defaultGranularity: 'step', defaultTimelineMode: 'total', defaultTimelineMetric: 'cache', defaultDeltaBase: 'step', defaultToolSort: 'count', defaultFileSort: 'lines', insightsEntry: 'show', overviewAutoSteps: '200', defaultOverviewRange: '7d', sessionPanelCard: 'show' },
       writable: false,
     }))
     assert.equal(defaults.defaultPlacement(), 'all')
     assert.equal(defaults.defaultGranularity(), 'step')
     assert.equal(defaults.defaultTimelineMode(), 'total')
+    assert.equal(defaults.defaultTimelineMetric(), 'cache')
     assert.equal(defaults.defaultDeltaBase(), 'step')
     assert.equal(defaults.defaultToolSort(), 'count')
     assert.equal(defaults.defaultFileSort(), 'lines')
     assert.equal(defaults.insightsEntry(), 'show')
     assert.equal(defaults.overviewAutoSteps(), '200')
     assert.equal(defaults.defaultOverviewRange(), '7d')
+    assert.equal(defaults.sessionPanelCard(), 'show')
   })
 
   test('an unavailable snapshot keeps parsed preferences; any other status reads as loading', () => {
@@ -612,6 +595,7 @@ describe('attach', () => {
         placement: 'all',
         granularity: 'step',
         mode: 'total',
+        metric: 'duration',
         deltaBase: 'step',
         toolSort: 'count',
         fileSort: 'lines',
@@ -619,6 +603,7 @@ describe('attach', () => {
         overviewAutoSteps: '100',
         overviewRange: '30d',
         fleetTab: 'show',
+        sessionPanelCard: 'show',
         promptPrefix: '',
         promptSuffix: '',
         writable: false,
@@ -630,12 +615,13 @@ describe('attach', () => {
     const s = createContextSettings()
     s.attach(new TestSettingsScope({
       status: 'ready',
-      value: { defaultPlacement: 'window', defaultGranularity: 'bogus', defaultTimelineMode: 7, defaultDeltaBase: 'bogus', defaultToolSort: 'alpha', defaultFileSort: 'alpha', insightsEntry: 42, overviewAutoSteps: 200, defaultOverviewRange: 'week', fleetTab: 7, promptPrefix: 9, promptSuffix: {} },
+      value: { defaultPlacement: 'window', defaultGranularity: 'bogus', defaultTimelineMode: 7, defaultTimelineMetric: 'speed', defaultDeltaBase: 'bogus', defaultToolSort: 'alpha', defaultFileSort: 'alpha', insightsEntry: 42, overviewAutoSteps: 200, defaultOverviewRange: 'week', fleetTab: 7, sessionPanelCard: 'visible', promptPrefix: 9, promptSuffix: {} },
       writable: false,
     }))
     assert.equal(s.defaultPlacement(), 'all')
     assert.equal(s.defaultGranularity(), 'step')
     assert.equal(s.defaultTimelineMode(), 'total')
+    assert.equal(s.defaultTimelineMetric(), 'duration', 'an unknown metric degrades to the duration default')
     assert.equal(s.defaultDeltaBase(), 'step')
     assert.equal(s.defaultToolSort(), 'count')
     assert.equal(s.defaultFileSort(), 'lines')
@@ -643,6 +629,7 @@ describe('attach', () => {
     assert.equal(s.overviewAutoSteps(), '100')
     assert.equal(s.defaultOverviewRange(), '30d')
     assert.equal(s.fleetTab(), 'show')
+    assert.equal(s.sessionPanelCard(), 'show')
     assert.equal(s.store.getSnapshot().promptPrefix, '', 'a non-string prompt value degrades to the empty default')
     assert.equal(s.store.getSnapshot().promptSuffix, '')
   })
@@ -651,6 +638,7 @@ describe('attach', () => {
     const cases: [SettingsField, string, unknown, string, () => string][] = [
       ['defaultPlacement', 'tab', 42, 'all', () => s.defaultPlacement()],
       ['insightsEntry', 'hide', 'visible', 'show', () => s.insightsEntry()],
+      ['sessionPanelCard', 'hide', 'visible', 'show', () => s.sessionPanelCard()],
       ['overviewAutoSteps', '200', '50', '100', () => s.overviewAutoSteps()],
       ['defaultOverviewRange', '7d', 'quarter', '30d', () => s.defaultOverviewRange()],
       ['defaultOverviewRange', 'today', 'all', '30d', () => s.defaultOverviewRange()],
@@ -669,7 +657,9 @@ describe('attach', () => {
     const s = createContextSettings()
     s.set('defaultPlacement', 'tab')
     s.set('defaultToolSort', 'size')
+    s.set('defaultTimelineMetric', 'cache')
     s.set('insightsEntry', 'hide')
+    s.set('sessionPanelCard', 'hide')
     s.set('overviewAutoSteps', '100')
     s.set('defaultOverviewRange', 'today')
     s.set('promptPrefix', 'drafted')
@@ -677,9 +667,11 @@ describe('attach', () => {
     assert.equal(s.defaultPlacement(), 'tab', 'the in-session choice survives a section without the field')
     assert.equal(s.defaultGranularity(), 'step')
     assert.equal(s.defaultTimelineMode(), 'total')
+    assert.equal(s.defaultTimelineMetric(), 'cache', 'the in-session metric choice survives a section without the field')
     assert.equal(s.defaultToolSort(), 'size', 'the in-session tool sort survives a section without the field')
     assert.equal(s.defaultFileSort(), 'latest')
     assert.equal(s.insightsEntry(), 'hide', 'the in-session entry choice survives a section without the field')
+    assert.equal(s.sessionPanelCard(), 'hide', 'the in-session panel card choice survives a section without the field')
     assert.equal(s.overviewAutoSteps(), '100', 'the in-session auto-overview choice survives a section without the field')
     assert.equal(s.defaultOverviewRange(), 'today', 'the in-session overview range survives a section without the field')
     assert.equal(s.store.getSnapshot().promptPrefix, 'drafted', 'the in-session prompt text survives a section without the field')
@@ -751,6 +743,7 @@ describe('attach', () => {
       placement: 'all',
       granularity: 'step',
       mode: 'total',
+      metric: 'duration',
       deltaBase: 'step',
       toolSort: 'count',
       fileSort: 'lines',
@@ -758,6 +751,7 @@ describe('attach', () => {
       overviewAutoSteps: '100',
       overviewRange: '30d',
       fleetTab: 'show',
+      sessionPanelCard: 'show',
       promptPrefix: '',
       promptSuffix: '',
       writable: true,
@@ -775,9 +769,9 @@ function row(over: Partial<CommsRow> & { seq: number; to: string; time: number; 
 describe('party keys', () => {
   test('an id outranks a name; name-only parties key by name; the bare arrow is unknown; channels are unordered and agent scope matches either side', () => {
     assert.equal(fromPartyOf(row({ seq: 1, to: 'a', time: 1, text: 'x', from: 'b', fromName: 'Bee' })), 'b')
-    assert.equal(fromPartyOf(row({ seq: 1, to: 'a', time: 1, text: 'x', fromName: 'Bee' })), NAME_PARTY_PREFIX + 'Bee')
+    assert.equal(fromPartyOf(row({ seq: 1, to: 'a', time: 1, text: 'x', fromName: 'Bee' })), `${NAME_PARTY_PREFIX}Bee`)
     assert.equal(fromPartyOf(row({ seq: 1, to: 'a', time: 1, text: 'x' })), UNKNOWN_PARTY)
-    assert.equal(nameOfParty(NAME_PARTY_PREFIX + 'Bee'), 'Bee')
+    assert.equal(nameOfParty(`${NAME_PARTY_PREFIX}Bee`), 'Bee')
     assert.equal(nameOfParty('session-a'), undefined)
     const forward = row({ seq: 1, to: 'b', time: 1, text: 'x', from: 'a' })
     assert.equal(includesAgent(forward, 'a'), true)

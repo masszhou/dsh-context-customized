@@ -1,6 +1,6 @@
 ## Install / Update
 
-On hosts supporting custom indexes and Git updates, open Plugins → Discover and add `git+https://github.com/masszhou/dsh-plugin-mono.git`. Install or update `dsh-context` from that index. The pinned release contains both bundles and runs no build scripts. The npm package belongs to upstream.
+On hosts supporting custom indexes and Git updates, open Plugins → Discover and add `git+https://github.com/masszhou/dsh-plugin-index.git`. Install or update `dsh-context` from that index. The pinned release contains both bundles and runs no build scripts. The npm package belongs to upstream.
 
 For older hosts or local development, use a checkout instead.
 

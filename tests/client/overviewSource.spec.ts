@@ -5,6 +5,7 @@ import { afterEach, describe, test, vi } from 'vitest'
 import { type OverviewRequest, type OverviewScope } from '../../src/shared/types'
 import { dayKeyOf, shiftDayKey, startOfDayKey } from '../../src/shared/days'
 import { cleanupMounts, flush, mount, settle, type Mounted } from './helpers/kit'
+import { jsonReply, stubFetch } from './helpers/fetch'
 import { BASE_COVERAGE, coverageOf, daysValue, pageValue, projectsValue, summaryRaw, summaryValue, tallyValue } from './helpers/overviewWire'
 import { currentSessionOf, projectOf, UNGROUPED_KEY } from '../../src/client/overviewModel'
 import { dayRangeWindow, orderedDayRange, rangeWindowOf } from '../../src/client/overviewQuery'
@@ -50,15 +51,10 @@ type Handler = (call: Call, index: number) => unknown
 
 function stubRoutes(handler: Handler): Call[] {
   const calls: Call[] = []
-  vi.stubGlobal('fetch', async (input: unknown, init?: { body?: string; method?: string }) => {
-    const call: Call = {
-      route: String(input),
-      body: init?.body === undefined ? {} : JSON.parse(String(init.body)) as Record<string, unknown>,
-      method: init?.method,
-    }
-    calls.push(call)
-    const value = await handler(call, calls.length - 1)
-    return { ok: true, json: async () => ({ ok: true, value }) }
+  stubFetch(async (call, index) => {
+    const entry: Call = { route: call.url, body: call.body, method: call.method }
+    calls.push(entry)
+    return jsonReply({ ok: true, value: await handler(entry, index) })
   })
   return calls
 }
@@ -97,7 +93,7 @@ function stubDeferred(): { bodies: Record<string, unknown>[]; releases: ((value:
   const bodies: Record<string, unknown>[] = []
   const releases: ((value: unknown) => void)[] = []
   vi.stubGlobal('fetch', async (_input: unknown, init: { body: string }) => {
-    bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+    bodies.push(JSON.parse(init.body) as Record<string, unknown>)
     const value = await new Promise<unknown>((resolve) => { releases.push(resolve) })
     return { ok: true, json: async () => ({ ok: true, value }) }
   })
@@ -335,10 +331,7 @@ describe('useOverviewSummary', () => {
   test('a scope switch posts cold and each scope repaints its own numbers', async () => {
     vi.useFakeTimers()
     const mod = await fresh()
-    const calls = stubServed(scope => summaryValue({
-      revision: 'r1',
-      summary: summaryRaw({ sessions: scope.range === 'today' ? 1 : 3 }),
-    }))
+    const calls = stubServed(scope => summaryValue({ revision: 'r1', summary: summaryRaw({ sessions: scope.range === 'today' ? 1 : 3 }) }))
     const probe = await mountSummary(mod, { range: 'today' })
     await advance(0)
     assert.equal(lastOf(probe.states).data?.summary.sessions, 1)
@@ -571,12 +564,24 @@ describe('useOverviewDays', () => {
     await settle(5)
     assert.deepEqual(calls, [{ route: OVERVIEW_ROUTE, body: { part: 'days', scope, revision: null }, method: 'POST' }])
     const state = lastOf(probe.states)
-    assert.deepEqual(state.data, {
-      days: [{ key: '2026-09-16', tokens: 10, sessions: 1, costUsd: 0.1 }],
-      pricingReady: true,
-    })
+    assert.deepEqual(state.data, { days: [{ key: '2026-09-16', tokens: 10, sessions: 1, costUsd: 0.1 }], pricingReady: true, today: '2026-09-16' })
     assert.equal(state.pending, false)
     await probe.m.unmount()
+  })
+
+  test('a days reply keeps a walkable host day key and refuses an unwalkable one', () => {
+    const decoded = overviewValueOf(daysValue())
+    assert.ok(decoded !== null && 'days' in decoded)
+    assert.equal(decoded.today, '2026-09-16')
+    const malformed = overviewValueOf(daysValue({ today: '2026-9-16' }))
+    assert.ok(malformed !== null && 'days' in malformed)
+    assert.equal(malformed.today, null, 'a key the day helpers cannot walk never becomes the axis')
+    const impossible = overviewValueOf(daysValue({ today: '2026-02-31' }))
+    assert.ok(impossible !== null && 'days' in impossible)
+    assert.equal(impossible.today, null, 'a date that does not exist never becomes the axis')
+    const absent = overviewValueOf(daysValue({ today: undefined }))
+    assert.ok(absent !== null && 'days' in absent)
+    assert.equal(absent.today, null)
   })
 
   test('a reply for another part leaves the days unpainted; a disabled hook never posts', async () => {
@@ -641,10 +646,7 @@ describe('useOverviewTally', () => {
     const probe = await mountTally(mod, request)
     await settle(5)
     assert.deepEqual(calls, [{ route: OVERVIEW_ROUTE, body: { ...request, revision: null }, method: 'POST' }])
-    assert.deepEqual(lastOf(probe.states).data, {
-      tally: { field: 'tools', stats: [{ name: 'read', n: 2, sessions: 1, last: 5 }] },
-      pricingReady: true,
-    })
+    assert.deepEqual(lastOf(probe.states).data, { tally: { field: 'tools', stats: [{ name: 'read', n: 2, sessions: 1, last: 5 }] }, pricingReady: true })
     await probe.m.unmount()
   })
 
@@ -671,10 +673,7 @@ describe('useOverviewProjects', () => {
     const probe = await mountProjects(mod, request)
     await settle(5)
     assert.deepEqual(calls, [{ route: OVERVIEW_ROUTE, body: { ...request, revision: null }, method: 'POST' }])
-    assert.deepEqual(lastOf(probe.states).data, {
-      projects: [{ key: 'w', tokens: 100, sessions: 2 }],
-      pricingReady: true,
-    })
+    assert.deepEqual(lastOf(probe.states).data, { projects: [{ key: 'w', tokens: 100, sessions: 2 }], pricingReady: true })
     await probe.m.unmount()
   })
 

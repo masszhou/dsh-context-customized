@@ -1,6 +1,6 @@
-export type BaselineId = 'v0.2.0-rc.2' | 'v0.2.1-rc.2' | 'v0.2.2-rc.1' | 'v0.2.3-alpha.3'
+type BaselineId = 'v0.2.0-rc.2' | 'v0.2.1-rc.2' | 'v0.2.2-rc.1' | 'v0.3.0-rc.2' | 'v0.3.0-rc.4'
 
-export interface ClientSeam {
+interface ClientSeam {
   imageFaceMethod: string
   markdownChrome: {
     file: string
@@ -101,9 +101,11 @@ export interface Baseline {
   }
   backfillFold: {
     registryFile: string
-    storeFile: string
     cacheFile: string
+    sliced: 'viewCheckpoint' | 'data'
   }
+  driver: 'legacy' | 'data'
+  driverDeps?: Record<string, string>
 }
 
 const DEFAULT_PLATFORM_MODULES = [
@@ -122,6 +124,9 @@ function baseline(id: BaselineId, tag: string, session: string, line: {
   stateOfNeedle?: string
   fallbackStateOfNeedle?: string
   awaitableRegister?: boolean
+  backfillFold?: Baseline['backfillFold']
+  driver?: Baseline['driver']
+  driverDeps?: Baseline['driverDeps']
 } = {}): Baseline {
   const primitives = line.primitivesRoot ?? 'packages/client/ui-primitives/src'
   return {
@@ -142,10 +147,7 @@ function baseline(id: BaselineId, tag: string, session: string, line: {
     ],
     client: {
       imageFaceMethod: 'imageUrl',
-      markdownChrome: {
-        file: `${primitives}/markdown/MarkdownText.tsx`,
-        needle: 'labels',
-      },
+      markdownChrome: { file: `${primitives}/markdown/MarkdownText.tsx`, needle: 'labels' },
       jsonTree: {
         file: `${primitives}/JsonTree.tsx`,
         needles: ['data-json-expander', 'aria-expanded', 'css.summary', 'css.preview', 'css.punctuation', 'expandTopLevel', 'copyButtonTitle'],
@@ -167,10 +169,7 @@ function baseline(id: BaselineId, tag: string, session: string, line: {
         slotFile: 'packages/client/ui-sidebar-right/src/client/contract/slots.ts',
         slotNeedle: 'sidebar.right.pane.tab',
         titleSlotNeedle: 'sidebar.right.pane.tab.title',
-        nav: {
-          file: 'packages/client/ui-sidebar-right/src/client/service.ts',
-          needle: 'openResource(address',
-        },
+        nav: { file: 'packages/client/ui-sidebar-right/src/client/service.ts', needle: 'openResource(address' },
         guideEntry: {
           file: 'packages/client/ui-sidebar-right/src/client/tab-registry.ts',
           fields: [
@@ -215,10 +214,7 @@ function baseline(id: BaselineId, tag: string, session: string, line: {
         mainFile: 'packages/client/ui-layout/src/client/index.ts',
         mainNeedle: "'main': { kind: 'keyed'",
       },
-      ledger: {
-        file: 'packages/client/ui-renderer/src/client/registry.ts',
-        needle: 'entries(key: keyof SlotMap',
-      },
+      ledger: { file: 'packages/client/ui-renderer/src/client/registry.ts', needle: 'entries(key: keyof SlotMap' },
     },
     settings: {
       serviceFile: 'packages/settings/settings/src/index.ts',
@@ -241,19 +237,24 @@ function baseline(id: BaselineId, tag: string, session: string, line: {
       loaderVolatileFile: 'vendor/loader/src/config/entry.ts',
       loaderVolatileNeedle: 'updateVolatile(ref, source)',
     },
-    backfillFold: {
+    backfillFold: line.backfillFold ?? {
       registryFile: 'packages/session/session-projection/src/index.ts',
-      storeFile: 'packages/core/session/src/index.ts',
       cacheFile: 'packages/session/session-projection-cache/src/index.ts',
+      sliced: 'viewCheckpoint',
     },
+    driver: line.driver ?? 'legacy',
+    ...(line.driverDeps === undefined ? {} : { driverDeps: line.driverDeps }),
   }
+}
+
+const line021Seams = {
+  platformModules: [...DEFAULT_PLATFORM_MODULES, 'zod', '@tanstack/react-virtual'],
+  extraFoldEvents: ['job/registered', 'job/settled'],
 }
 
 const line022Seams = {
   cordis: '4.1.0',
-  stockIds: ['llm-deepseek', 'web-search-deepseek', 'web-deepseek-api'],
-  platformModules: [...DEFAULT_PLATFORM_MODULES, 'zod', '@tanstack/react-virtual'],
-  extraFoldEvents: ['job/registered', 'job/settled'],
+  ...line021Seams,
   stateOfNeedle: 'stateOf(session: Session): S',
   fallbackStateOfNeedle: 'stateOf(session: Session, key: string): unknown',
   awaitableRegister: true,
@@ -261,15 +262,22 @@ const line022Seams = {
 
 export const BASELINES: readonly Baseline[] = [
   baseline('v0.2.0-rc.2', 'dsh-v0.2.0-rc.2', '0.2.0-rc.2'),
-  baseline('v0.2.1-rc.2', 'dsh-v0.2.1-rc.2', '0.2.1-rc.2', {
-    cordis: '4.0.5',
-    platformModules: [...DEFAULT_PLATFORM_MODULES, 'zod', '@tanstack/react-virtual'],
-    extraFoldEvents: ['job/registered', 'job/settled'],
-  }),
+  baseline('v0.2.1-rc.2', 'dsh-v0.2.1-rc.2', '0.2.1-rc.2', { cordis: '4.0.5', ...line021Seams }),
   baseline('v0.2.2-rc.1', 'dsh-v0.2.2-rc.1', '0.2.2-rc.1', { ...line022Seams }),
-  baseline('v0.2.3-alpha.3', 'dsh-v0.2.3-alpha.3', '0.2.3-alpha.3', {
+  ...(['0.3.0-rc.2', '0.3.0-rc.4'] as const).map(version => baseline(`v${version}`, `dsh-v${version}`, version, {
     ...line022Seams,
-    cordis: '4.2.0-alpha.2',
+    cordis: version === '0.3.0-rc.2' ? '4.2.0' : '4.2.1',
+    driver: 'data',
+    driverDeps: {
+      '@deepseek-ai/dsh-session-store': version,
+      '@deepseek-ai/dsh-session-data': version,
+      '@deepseek-ai/dsh-session-persistence': version,
+    },
     primitivesRoot: 'packages/client/ui-primitives/src/client',
-  }),
+    backfillFold: {
+      registryFile: 'packages/session/session-projection/src/index.ts',
+      cacheFile: 'packages/session/session-projection-cache/src/index.ts',
+      sliced: 'data',
+    },
+  })),
 ]

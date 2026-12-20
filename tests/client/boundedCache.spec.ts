@@ -5,14 +5,14 @@ import { describe, test, vi, afterEach } from 'vitest'
 import { BoundedCache, byteSizeOf, lruTouch, lruTrim } from '../../src/client/boundedCache'
 import { modalStoreOf, setPendingConsume, takePendingConsume, type ConsumeGuard } from '../../src/client/modalStore'
 import { disposeRetention, makeRetentionCache, registerRetentionCleanup, retentionOf, RETENTION, trimRetentionMap } from '../../src/client/retention'
-import { COMPACT_HEADROOM_TOKENS, COMPACT_THRESHOLD_RATIO, reserveGeometry } from '../../src/client/reserve'
+import { COMPACT_HEADROOM_TOKENS, reserveGeometry } from '../../src/client/reserve'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FileTypeGlyph, resolveFileGlyph, resolveIcon, IconBranch, IconPlus, IconCheck, IconCopy, IconClose, IconSettings, IconChevronDown } from '../../src/client/primitives'
 import { DICT_EN, type DictKey, DICTS } from '../../src/client/i18n'
 import { formLabelOf, modeLabelOf } from '../../src/client/labels'
 import { makeTranslate } from './helpers/kit'
-import { blockSummaryOf, callNamesOf, callSummaryOf, summaryInArgs } from '../../src/client/callSummary'
+import { blockSummaryOf, callNamesOf, callPreviewsOf, callSummaryOf, summaryInArgs } from '../../src/client/callSummary'
 import { type ConversationNodeLike } from '../../src/client/services'
 
 describe('boundedCache', () => {
@@ -105,11 +105,7 @@ describe('BoundedCache', () => {
   })
 
   test('the weighted bound and its reserve admit the next payload slot like the old registry', () => {
-    const cache = new BoundedCache<string, number>({
-      maxEntries: 10,
-      maxWeight: 1,
-      weightOf: value => (value === 1 ? 1 : 0),
-    })
+    const cache = new BoundedCache<string, number>({ maxEntries: 10, maxWeight: 1, weightOf: value => (value === 1 ? 1 : 0) })
     cache.set('a', 0)
     cache.set('b', 0)
     cache.trim({ reserveWeight: 1 })
@@ -130,10 +126,7 @@ describe('BoundedCache', () => {
   })
 
   test('non-evictable entries are skipped in favor of the ones behind them', () => {
-    const cache = new BoundedCache<string, string>({
-      maxEntries: 1,
-      evictable: value => value !== 'pinned',
-    })
+    const cache = new BoundedCache<string, string>({ maxEntries: 1, evictable: value => value !== 'pinned' })
     cache.set('a', 'pinned')
     cache.set('b', 'other')
     assert.equal(cache.size, 2, 'the pinned oldest entry outlives the bound')
@@ -307,11 +300,7 @@ describe('BoundedCache retention', () => {
   })
 
   test('reweight re-trims after asynchronous payload growth and ignores missing keys', () => {
-    const cache = new BoundedCache<string, { n: number }>({
-      maxEntries: 10,
-      maxBytes: 8,
-      sizeOf: value => value.n,
-    })
+    const cache = new BoundedCache<string, { n: number }>({ maxEntries: 10, maxBytes: 8, sizeOf: value => value.n })
     const grown = { n: 4 }
     cache.set('a', grown)
     cache.set('b', { n: 4 })
@@ -354,7 +343,7 @@ describe('BoundedCache retention', () => {
 
 describe('ttl timer receiver', () => {
   test('calls unref on the timer object itself, never as a detached function', () => {
-    const fake = { unref: function (this: unknown): void { receiver = this } }
+    const fake = { unref (this: unknown): void { receiver = this } }
     let receiver: unknown = 'unset'
     const real = globalThis.setTimeout
     vi.stubGlobal('setTimeout', () => fake as unknown as ReturnType<typeof setTimeout>)
@@ -471,7 +460,7 @@ describe('pending consume guards', () => {
 
 describe('modal store retention', () => {
   test('the store map stays bounded and the least recently read store drops', () => {
-    for (let i = 0; i < 40; i++) modalStoreOf('modal-cap-' + i)
+    for (let i = 0; i < 40; i++) modalStoreOf(`modal-cap-${i}`)
     const survivor = modalStoreOf('modal-cap-39')
     assert.equal(modalStoreOf('modal-cap-39'), survivor)
     assert.notEqual(modalStoreOf('modal-cap-0'), undefined)
@@ -493,7 +482,7 @@ describe('modal store retention', () => {
   })
 
   test('pending consume guards stay bounded, dropping the oldest', () => {
-    for (let i = 0; i < 33; i++) setPendingConsume('guard-' + i, { kind: 'bare-token', token: 't' + i })
+    for (let i = 0; i < 33; i++) setPendingConsume(`guard-${i}`, { kind: 'bare-token', token: `t${i}` })
     assert.equal(takePendingConsume('guard-0'), undefined)
     assert.deepEqual(takePendingConsume('guard-32'), { kind: 'bare-token', token: 't32' })
   })
@@ -527,11 +516,10 @@ describe('reserveGeometry', () => {
   test('the deepseek defaults bind the pressure budget when it is smaller; a small output cap leaves the ratio binding', () => {
     const reserve = reserveGeometry(1_000_000, 256_000)
     assert.deepEqual(reserve, { threshold: 678_464, headroom: COMPACT_HEADROOM_TOKENS, output: 256_000 })
-    assert.ok(triggerAtOrLeftOfMasks(reserve!, 1_000_000))
+    assert.ok(triggerAtOrLeftOfMasks(reserve, 1_000_000))
     const ratio = reserveGeometry(1_000_000, 8_000)
     assert.deepEqual(ratio, { threshold: 800_000, headroom: COMPACT_HEADROOM_TOKENS, output: 8_000 })
-    assert.equal(ratio!.threshold, Math.floor(1_000_000 * COMPACT_THRESHOLD_RATIO))
-    assert.ok(triggerAtOrLeftOfMasks(ratio!, 1_000_000))
+    assert.ok(triggerAtOrLeftOfMasks(ratio, 1_000_000))
   })
 
   test('an unknown, non-positive, or non-finite output cap reserves no output', () => {
@@ -550,7 +538,7 @@ describe('reserveGeometry', () => {
     assert.equal(reserveGeometry(1_000, 5_000), undefined)
     const tight = reserveGeometry(65_537, 0)
     assert.deepEqual(tight, { threshold: 1, headroom: COMPACT_HEADROOM_TOKENS, output: 0 })
-    assert.ok(triggerAtOrLeftOfMasks(tight!, 65_537))
+    assert.ok(triggerAtOrLeftOfMasks(tight, 65_537))
   })
 })
 })
@@ -580,14 +568,14 @@ describe('retention policies', () => {
     const cache = makeRetentionCache<string, number>('commandHighlight', {
       onEvict: (_value, key, reason) => { evicted.push(`${key}:${reason}`) },
     })
-    for (let i = 0; i < 601; i++) cache.set('k' + String(i), i)
+    for (let i = 0; i < 601; i++) cache.set(`k${String(i)}`, i)
     assert.equal(cache.size, 600)
     assert.equal(cache.get('k0'), undefined)
     assert.deepEqual(evicted, ['k0:trim'])
     cache.dispose()
 
     const plain = makeRetentionCache<string, number>('contentMissValues')
-    for (let i = 0; i < 33; i++) plain.set('k' + String(i), i)
+    for (let i = 0; i < 33; i++) plain.set(`k${String(i)}`, i)
     assert.equal(plain.size, 32)
     plain.dispose()
   })
@@ -858,6 +846,16 @@ describe('summaryInArgs', () => {
     assert.equal(summaryInArgs({ description: 42, path: 'p' }), 'p')
     assert.equal(summaryInArgs({ foo: 'bar' }), null)
   })
+
+  test('workspace-rooted path values display relative while descriptions and outside paths stay whole', () => {
+    const ws = 'C:\\Users\\Administrator\\dev\\dsh-context'
+    assert.equal(summaryInArgs({ file_path: `${ws}\\.tmp\\run.jsonl` }, ws), '.tmp\\run.jsonl')
+    assert.equal(summaryInArgs({ path: `${ws}\\src\\a.ts`, filePath: 'x' }, ws), 'src\\a.ts')
+    assert.equal(summaryInArgs({ filePath: `${ws}/src/a.ts` }, ws), 'src/a.ts')
+    assert.equal(summaryInArgs({ file_path: 'D:\\other\\a.ts' }, ws), 'D:\\other\\a.ts')
+    assert.equal(summaryInArgs({ description: `${ws}\\src\\a.ts` }, ws), `${ws}\\src\\a.ts`)
+    assert.equal(summaryInArgs({ file_path: `${ws}\\src\\a.ts` }), `${ws}\\src\\a.ts`)
+  })
 })
 
 describe('callSummaryOf', () => {
@@ -867,6 +865,11 @@ describe('callSummaryOf', () => {
     assert.equal(callSummaryOf(conv({ call: null })), null)
     assert.equal(callSummaryOf(conv({ call: { name: 'bash', argsRaw: '{oops' } })), null)
     assert.equal(callSummaryOf(conv({ call: { name: 'edit', argsRaw: '{"file_path":"a.ts"}' } })), 'a.ts')
+  })
+
+  test('a workspace root strips from the path summary', () => {
+    const ws = 'C:\\repo'
+    assert.equal(callSummaryOf(conv({ call: { name: 'read', argsRaw: JSON.stringify({ file_path: `${ws}\\src\\a.ts` }) } }), ws), 'src\\a.ts')
   })
 })
 
@@ -886,6 +889,12 @@ describe('blockSummaryOf', () => {
     assert.equal(blockSummaryOf(conv({ blocks })), 'first')
     assert.equal(blockSummaryOf(conv({ blocks: [{ kind: 'tool-call', argsRaw: '{oops' }, null] })), null)
   })
+
+  test('a workspace root strips from the first block path summary', () => {
+    const ws = 'C:\\repo'
+    const blocks = [{ kind: 'tool-call', name: 'write', argsRaw: JSON.stringify({ file_path: `${ws}\\.tmp\\out.md` }) }]
+    assert.equal(blockSummaryOf(conv({ blocks }), ws), '.tmp\\out.md')
+  })
 })
 
 describe('callNamesOf', () => {
@@ -902,6 +911,21 @@ describe('callNamesOf', () => {
       { kind: 'tool-call', name: 'read' },
     ]
     assert.deepEqual(callNamesOf(conv({ blocks })), ['bash', 'read'])
+  })
+})
+
+describe('callPreviewsOf', () => {
+  test('call previews shorten workspace-rooted path summaries', () => {
+    const ws = 'C:\\repo'
+    const blocks = [
+      { kind: 'tool-call', name: 'read', argsRaw: JSON.stringify({ file_path: `${ws}\\src\\a.ts` }) },
+      { kind: 'tool-call', name: 'bash', argsRaw: '{"description":"list files"}' },
+      { kind: 'tool-call', argsRaw: '{}' },
+    ]
+    assert.deepEqual(callPreviewsOf(conv({ blocks }), ws), [
+      { name: 'read', summary: 'src\\a.ts' },
+      { name: 'bash', summary: 'list files' },
+    ])
   })
 })
 })

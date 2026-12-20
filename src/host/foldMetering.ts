@@ -1,6 +1,6 @@
 import type { CostBucketTotals, CostModelUsage, RequestRecord, SessionCostUsage, TimingSpan, TimingTotals, ToolTimingTotals } from '../shared/types'
 import { plausibleTpsOf } from '../shared/tps'
-import { isDeepSeekProvider } from '../shared/providers'
+import { isDeepSeekFamilyModel, isDeepSeekProvider } from '../shared/providers'
 import type { DecodeKind } from './logShapes'
 import type { TimelineState } from './foldState'
 
@@ -42,7 +42,7 @@ export function addBilledUsage(
   time: number,
   usage: BilledUsage,
 ): SessionCostUsage {
-  const period = isDeepSeekProvider(provider) && !isBeijingPeak(time) ? 'off' : 'peak'
+  const period = (isDeepSeekProvider(provider) || isDeepSeekFamilyModel(model)) && !isBeijingPeak(time) ? 'off' : 'peak'
   const models = prev?.[provider] ?? {}
   const periods = models[model] ?? {}
   const b = periods[period] ?? { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
@@ -87,13 +87,11 @@ export function durOf(from: number, to: number): number {
 }
 
 export function ensureTiming(st: TimelineState): TimingTotals {
-  if (st.timing === undefined) {
-    st.timing = { wallMs: 0, ttftMs: 0, genMs: 0, calls: 0, toolsMs: 0, toolBusyMs: 0, toolCalls: 0, tools: {} }
-  }
+  st.timing ??= { wallMs: 0, ttftMs: 0, genMs: 0, calls: 0, toolsMs: 0, toolBusyMs: 0, toolCalls: 0, tools: {} }
   return st.timing
 }
 
-export function addOutputSpeed(timing: TimingTotals, record: RequestRecord | null, tokens: number, ms: number): void {
+export function addOutputSpeed(timing: Pick<TimingTotals, 'speedMs' | 'speedTokens'>, record: RequestRecord | null, tokens: number, ms: number): void {
   timing.speedMs = (timing.speedMs ?? 0) + ms
   timing.speedTokens = (timing.speedTokens ?? 0) + tokens
   if (record === null || ms <= 0) return
@@ -107,7 +105,7 @@ const DECODE_FIELDS: Record<DecodeKind, { ms: 'reasoningMs' | 'textMs' | 'toolAr
   toolarg: { ms: 'toolArgMs', n: 'toolArgBlocks' },
 }
 
-export function addDecodeSpan(timing: TimingTotals, kind: DecodeKind, ms: number): void {
+export function addDecodeSpan(timing: Pick<TimingTotals, 'reasoningMs' | 'reasoningBlocks' | 'textMs' | 'textBlocks' | 'toolArgMs' | 'toolArgBlocks'>, kind: DecodeKind, ms: number): void {
   const field = DECODE_FIELDS[kind]
   timing[field.ms] = (timing[field.ms] ?? 0) + ms
   timing[field.n] = (timing[field.n] ?? 0) + 1

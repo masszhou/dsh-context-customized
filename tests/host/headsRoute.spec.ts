@@ -10,6 +10,8 @@ import type { OverviewCache } from '../../src/host/overviewCache'
 import type { HostSession } from '../../src/host/overviewCorpus'
 import { materializedCache } from './helpers/materialized'
 import { isolatePluginHome, seedPriceBook } from './helpers/pluginHome'
+import { appendRealEnvelopes } from './helpers/events'
+import { assertNoRoute, connectionProbe } from './helpers/ctx'
 
 seedPriceBook(isolatePluginHome())
 
@@ -76,10 +78,14 @@ async function boot(options: { queryThrows?: boolean | string } = {}): Promise<H
   }
 }
 
-async function callRoute(routes: Map<string, RouteBox>, body: unknown): Promise<{ ok: boolean; value?: Record<string, { head: Record<string, unknown>; asOfSeq?: number }>; error?: { code: string; message?: string } }> {
+async function callRoute(routes: Map<string, RouteBox>, body: unknown): Promise<{
+  ok: boolean
+  value?: Record<string, { head: Record<string, unknown>; asOfSeq?: number }>
+  error?: { code: string; message?: string }
+}> {
   if (!routes.has(HEADS_ROUTE)) await new Promise(resolve => setTimeout(resolve, 1))
   const route = routes.get(HEADS_ROUTE)
-  assert.ok(route !== undefined && route.fetch !== undefined, 'the heads route registered')
+  assert.ok(route?.fetch !== undefined, 'the heads route registered')
   const response = await route.fetch(new Request(`http://dsh.test${HEADS_ROUTE}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -88,40 +94,18 @@ async function callRoute(routes: Map<string, RouteBox>, body: unknown): Promise<
   return await response.json() as never
 }
 
-function appendHead(session: Session): void {
-  session.append('request/header', {
-    header: { config: { model: 'deepseek-v4-flash', provider: 'deepseek' } },
-    reason: 'initial',
-  })
-  session.append('user/message', {
-    content: [{ type: 'text', text: 'hi' }],
-    source: { kind: 'user' },
-  } as never, { surfaceOp: 'append' })
-  session.append('assistant/message', {
-    turn: 1,
-    step: 0,
-    message: { content: [{ type: 'text', text: 'hello' }] },
-    usage: { inputTokens: 10, outputTokens: 5 },
-  } as never, { surfaceOp: 'append' })
-}
-
 describe('dsh-context heads route', () => {
-  test('without the connection face the route never registers', async () => {
-    const ctx = new Context()
-    ctx.provide('connection', {} as never)
-    ctx.provide('sessionQuery', { listSessions: () => Promise.resolve([]) })
-    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => undefined })
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(SessionProjectionRegistry)
-    watchHeadsChannel(ctx)
-    await new Promise(resolve => setTimeout(resolve, 1))
-    assert.equal(ctx.get('connection'), ctx.get('connection'))
+  test('without the connection face the route never registers', () => {
+    const probe = connectionProbe()
+    watchHeadsChannel(probe.ctx)
+    assertNoRoute(probe)
+    probe.dispose()
   })
 
   test('serves live heads and cold cached heads in one request, deduping and filtering ids', async () => {
     const h = await boot()
     const session = h.createSession()
-    appendHead(session)
+    appendRealEnvelopes(session)
     h.listed.push({ header: { id: 'cold-1', version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false } })
 
     const read = await callRoute(h.routes, { ids: [session.header.id, 'cold-1', session.header.id, '', 'missing', 7] })
@@ -211,7 +195,7 @@ describe('dsh-context heads route', () => {
       },
     })
     ctx.provide('sessionQuery', { listSessions: () => Promise.resolve(null) })
-    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => undefined })
+    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => {} })
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(plugin, noConfig)
@@ -226,6 +210,8 @@ interface DirectOptions {
   persistence?: unknown
   sessions?: unknown
   snapshot?: (session: unknown, keys: Set<string>) => unknown
+  fromCache?: (header: unknown, keys: Set<string>) => unknown
+  noCachedSnapshot?: boolean
   cached?: (header: unknown, keys: Set<string>) => unknown
   observeSession?: (id: string, options: unknown) => Promise<unknown>
   coldReads?: { admit<T>(read: () => Promise<T>): Promise<T | undefined> }
@@ -257,20 +243,25 @@ async function bootDirect(options: DirectOptions = {}): Promise<{
     },
     ...(options.observeSession === undefined ? {} : { observeSession: options.observeSession }),
   })
-  ctx.provide('sessions', options.sessions ?? { get: () => undefined })
+  ctx.provide('sessions', options.sessions ?? { get: () => {} })
   ctx.provide('sessionProjections', {
     snapshot: (session: unknown, keys: Set<string>) => (options.snapshot === undefined ? undefined : options.snapshot(session, keys)),
+    ...(options.fromCache === undefined ? {} : { getProjectionsFromCache: options.fromCache }),
   })
-  ctx.provide('sessionProjectionCache', {
-    cachedSnapshot: (header: unknown, keys: Set<string>) => {
-      calls.cachedHeaders.push(header)
-      if (options.cached === undefined) {
-        const id = (header as { id?: string } | undefined)?.id
-        return { asOfSeq: 7, values: { contextTimeline: { ok: true, model: id } } }
-      }
-      return options.cached(header, keys)
-    },
-  })
+  if (options.noCachedSnapshot === true) {
+    ctx.provide('sessionProjectionCache', {})
+  } else {
+    ctx.provide('sessionProjectionCache', {
+      cachedSnapshot: (header: unknown, keys: Set<string>) => {
+        calls.cachedHeaders.push(header)
+        if (options.cached === undefined) {
+          const id = (header as { id?: string } | undefined)?.id
+          return { asOfSeq: 7, values: { contextTimeline: { ok: true, model: id } } }
+        }
+        return options.cached(header, keys)
+      },
+    })
+  }
   if (options.persistence !== undefined) ctx.provide('sessionPersistence', options.persistence as never)
   watchHeadsChannel(ctx, {
     ...(options.coldReads === undefined ? {} : { coldReads: options.coldReads }),
@@ -295,23 +286,23 @@ function statOf(calls: { stat: string[] }, headers: Record<string, unknown>, ove
 
 const STAT_HEADER = { version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false }
 
+function materializedSession(): HostSession {
+  return {
+    id: 'cold-a', title: 'Cached', updatedAt: 1, blank: false, signature: '',
+    timeline: null, activity: { days: {} },
+    materialization: {
+      asOfSeq: 9,
+      facts: { id: 'cold-a', createdAt: 1 },
+      signature: '',
+      values: { contextTimeline: { ok: true, model: 'materialized' }, contextActivity: { days: {} } },
+    },
+  }
+}
+
 describe('dsh-context heads route per-id resolution', () => {
   test('a materialized head is served without another projection or cold-log read', async () => {
-    const session: HostSession = {
-      id: 'cold-a', title: 'Cached', updatedAt: 1, blank: false, signature: '',
-      timeline: null, activity: { days: {} },
-      materialization: {
-        asOfSeq: 9,
-        facts: { id: 'cold-a', createdAt: 1 },
-        signature: '',
-        values: {
-          contextTimeline: { ok: true, model: 'materialized' },
-          contextActivity: { days: {} },
-        },
-      },
-    }
     const harness = await bootDirect({
-      ownCache: materializedCache(session),
+      ownCache: materializedCache(materializedSession()),
       cached: () => { throw new Error('projection cache should not be read') },
     })
     const read = await callRoute(harness.routes, { ids: ['cold-a'] })
@@ -319,12 +310,26 @@ describe('dsh-context heads route per-id resolution', () => {
     assert.equal(read.value?.['cold-a']?.asOfSeq, 9)
     assert.equal(harness.calls.cachedHeaders.length, 0)
   })
+  test('a materialized cache receives sessionPersistence.stat for revision validation', async () => {
+    const cache = materializedCache(materializedSession())
+    const load = cache.load.bind(cache)
+    let passedStat: unknown
+    cache.load = async (ids, known, host) => {
+      passedStat = host?.stat
+      return load(ids, known)
+    }
+    const harness = await bootDirect({
+      ownCache: cache,
+      persistence: statOf({ stat: [] }, { 'cold-a': { id: 'cold-a', ...STAT_HEADER } }),
+      cached: () => { throw new Error('projection cache should not be read') },
+    })
+    const read = await callRoute(harness.routes, { ids: ['cold-a'] })
+    assert.equal(read.value?.['cold-a']?.head.model, 'materialized')
+    assert.equal(typeof passedStat, 'function')
+  })
   test('explicit ids resolve through sessionPersistence.stat without listing the corpus', async () => {
     const harness = await bootDirect({
-      persistence: statOf({ stat: [] }, {
-        'cold-a': { id: 'cold-a', ...STAT_HEADER },
-        'cold-b': { id: 'cold-b', ...STAT_HEADER },
-      }),
+      persistence: statOf({ stat: [] }, { 'cold-a': { id: 'cold-a', ...STAT_HEADER }, 'cold-b': { id: 'cold-b', ...STAT_HEADER } }),
     })
     const persistence = harness.routes.size
     assert.equal(persistence, 1)
@@ -394,6 +399,30 @@ describe('dsh-context heads route per-id resolution', () => {
     assert.equal(read.value?.['cold-a']?.asOfSeq, undefined)
     assert.equal(read.value?.['cold-a']?.head.ok, true)
   })
+
+  test('the rc.1 zero-I/O face serves the cold row when the cache face is absent', async () => {
+    const harness = await bootDirect({
+      persistence: statOf({ stat: [] }, { 'cold-a': { id: 'cold-a', ...STAT_HEADER } }),
+      noCachedSnapshot: true,
+      fromCache: (header, keys) => {
+        assert.ok(keys.has('contextTimeline'))
+        assert.equal((header as { id?: string }).id, 'cold-a')
+        return { asOfSeq: 9, values: { contextTimeline: { ok: true, model: 'fromcache' } } }
+      },
+    })
+    const read = await callRoute(harness.routes, { ids: ['cold-a'] })
+    assert.equal(read.value?.['cold-a']?.asOfSeq, 9)
+    assert.equal(read.value?.['cold-a']?.head.model, 'fromcache')
+  })
+
+  test('without any cold face the row arm is skipped and the id serves nothing', async () => {
+    const harness = await bootDirect({
+      persistence: statOf({ stat: [] }, { 'cold-a': { id: 'cold-a', ...STAT_HEADER } }),
+      noCachedSnapshot: true,
+    })
+    const read = await callRoute(harness.routes, { ids: ['cold-a'] })
+    assert.deepEqual(read.value, {})
+  })
 })
 
 describe('dsh-context heads route cold fallback', () => {
@@ -411,13 +440,13 @@ describe('dsh-context heads route cold fallback', () => {
   test('a session with neither a live snapshot nor a cache row folds the durable head', async () => {
     const harness = await bootDirect({
       listed: [],
-      cached: () => undefined,
+      cached: () => {},
       observeSession: () => Promise.resolve(observationOf(HEAD_EVENTS)),
       cost: COST,
     })
     const read = await callRoute(harness.routes, { ids: ['cold-fold'] })
     const picked = read.value?.['cold-fold']
-    assert.ok(picked !== undefined)
+    assert.ok(picked !== undefined, 'the cold fold entry is served')
     assert.equal(picked.head.ok, true)
     assert.equal(picked.asOfSeq, 1)
     assert.deepEqual(picked.head.costRead, { usd: 0.5, ready: true })
@@ -426,19 +455,15 @@ describe('dsh-context heads route cold fallback', () => {
   test('an unreadable observation, a non-array event log and a rejecting observe drop only that id', async () => {
     const harness = await bootDirect({
       listed: [],
-      cached: () => undefined,
+      cached: () => {},
       observeSession: (id) => Promise.resolve(id === 'bad-shape' ? observationOf('junk') : observationOf(HEAD_EVENTS)),
     })
     assert.deepEqual((await callRoute(harness.routes, { ids: ['bad-shape'] })).value, {})
-    const rejecting = await bootDirect({
-      listed: [],
-      cached: () => undefined,
-      observeSession: () => Promise.reject(new Error('down')),
-    })
+    const rejecting = await bootDirect({ listed: [], cached: () => {}, observeSession: () => Promise.reject(new Error('down')) })
     assert.deepEqual((await callRoute(rejecting.routes, { ids: ['x'] })).value, {})
     const throwingGate = await bootDirect({
       listed: [],
-      cached: () => undefined,
+      cached: () => {},
       observeSession: () => Promise.resolve(observationOf(HEAD_EVENTS)),
       coldReads: { admit: () => { throw new Error('gate down') } },
     })
@@ -446,7 +471,7 @@ describe('dsh-context heads route cold fallback', () => {
   })
 
   test('an absent observe face never cold-reads', async () => {
-    const harness = await bootDirect({ listed: [], cached: () => undefined })
+    const harness = await bootDirect({ listed: [], cached: () => {} })
     assert.deepEqual((await callRoute(harness.routes, { ids: ['cold-none'] })).value, {})
   })
 
@@ -455,7 +480,7 @@ describe('dsh-context heads route cold fallback', () => {
       persistence: statOf({ stat: [] }, { 'cold-a': { id: 'cold-a', version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false } }),
       sessions: { get: () => ({ id: 'cold-a' }) },
       snapshot: () => ({ values: {} }),
-      cached: () => undefined,
+      cached: () => {},
       observeSession: () => Promise.resolve(observationOf(HEAD_EVENTS)),
     })
     const read = await callRoute(harness.routes, { ids: ['cold-a'] })
@@ -467,7 +492,7 @@ describe('dsh-context heads route cold fallback', () => {
       sessions: { get: () => ({ id: 'cold-b' }) },
       snapshot: () => { throw new Error('projection gone') },
       listed: [{ header: { id: 'cold-b', version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false } }],
-      cached: () => undefined,
+      cached: () => {},
       observeSession: () => Promise.resolve(observationOf([])),
     })
     const read = await callRoute(harness.routes, { ids: ['cold-b'] })
@@ -486,7 +511,7 @@ interface RouteBox {
   fetch?: (request: Request) => Promise<Response>
 }
 
-async function bootWithRoutes(): Promise<{
+async function bootWithRoutes(options: { noColdFaces?: boolean } = {}): Promise<{
   ctx: Context
   routes: Map<string, RouteBox>
   listed: { header: unknown }[]
@@ -505,20 +530,22 @@ async function bootWithRoutes(): Promise<{
     },
   })
   const listed: { header: unknown }[] = []
-  ctx.provide('sessionQuery', {
-    listSessions: () => Promise.resolve(listed),
-  })
+  ctx.provide('sessionQuery', { listSessions: () => Promise.resolve(listed) })
   const cacheMode: { throws: boolean; empty: boolean; requested: string[]; values?: Record<string, unknown> } = { throws: false, empty: false, requested: [] }
-  ctx.provide('sessionProjectionCache', {
-    cachedSnapshot: (header: unknown, keys: unknown) => {
-      if (cacheMode.throws) throw new Error('cache read failed')
-      assert.ok((keys as Set<string>).has('contextActivity'))
-      assert.ok((keys as Set<string>).has('contextTimeline'))
-      if (cacheMode.empty) return { values: {} }
-      if (cacheMode.values !== undefined) return { asOfSeq: 5, values: cacheMode.values }
-      return { asOfSeq: 5, values: { contextActivity: { days: {} } } }
-    },
-  })
+  if (options.noColdFaces === true) {
+    ctx.provide('sessionProjectionCache', {})
+  } else {
+    ctx.provide('sessionProjectionCache', {
+      cachedSnapshot: (_header: unknown, keys: unknown) => {
+        if (cacheMode.throws) throw new Error('cache read failed')
+        assert.ok((keys as Set<string>).has('contextActivity'))
+        assert.ok((keys as Set<string>).has('contextTimeline'))
+        if (cacheMode.empty) return { values: {} }
+        if (cacheMode.values !== undefined) return { asOfSeq: 5, values: cacheMode.values }
+        return { asOfSeq: 5, values: { contextActivity: { days: {} } } }
+      },
+    })
+  }
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(plugin, noConfig)
@@ -535,28 +562,15 @@ async function bootWithRoutes(): Promise<{
   }
 }
 
-function appendRealEnvelopes(session: Session): void {
-  session.append('request/header', {
-    header: {
-      config: { model: 'deepseek-v4-flash', provider: 'deepseek' },
-    },
-    reason: 'initial',
-  })
-  session.append('user/message', {
-    content: [{ type: 'text', text: 'hi' }],
-    source: { kind: 'user' },
-  } as never, { surfaceOp: 'append' })
-  session.append('assistant/message', {
-    turn: 1,
-    step: 0,
-    message: { content: [{ type: 'text', text: 'hello' }] },
-    usage: { inputTokens: 10, outputTokens: 5 },
-  } as never, { surfaceOp: 'append' })
-}
-
-async function callRoute(routes: Map<string, RouteBox>, body: unknown): Promise<{ ok: boolean; value?: Record<string, Record<string, unknown>>; error?: { code: string; message?: string }; revision?: string; unchanged?: boolean }> {
+async function callRoute(routes: Map<string, RouteBox>, body: unknown): Promise<{
+  ok: boolean
+  value?: Record<string, Record<string, unknown>>
+  error?: { code: string; message?: string }
+  revision?: string
+  unchanged?: boolean
+}> {
   const route = routes.get(SNAPSHOT_ROUTE)
-  assert.ok(route !== undefined && route.fetch !== undefined, 'the snapshot route registered')
+  assert.ok(route?.fetch !== undefined, 'the snapshot route registered')
   const response = await route.fetch(new Request(`http://dsh.test${SNAPSHOT_ROUTE}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -566,19 +580,13 @@ async function callRoute(routes: Map<string, RouteBox>, body: unknown): Promise<
 }
 
 describe('dsh-context snapshot route', () => {
-test('without the connection face the route never registers, and the watcher disposes cleanly', async () => {
-    const ctx = new Context()
-    const routes = new Map<string, RouteBox>()
-    ctx.provide('connection', {} as never)
-    ctx.provide('sessionQuery', { listSessions: () => Promise.resolve([]) })
-    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => undefined })
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(SessionProjectionRegistry)
-    watchSnapshotRoute(ctx)
-    await ctx.plugin(plugin, noConfig)
-    await new Promise(resolve => setTimeout(resolve, 1))
-    assert.equal(routes.has(SNAPSHOT_ROUTE), false, 'no registrar, no route')
-  })
+test('without the connection face the route never registers, and the watcher disposes cleanly', () => {
+  const probe = connectionProbe()
+  watchSnapshotRoute(probe.ctx)
+  assertNoRoute(probe)
+  probe.dispose()
+  assert.doesNotThrow(() => { probe.dispose() })
+})
   test('serves a live session from the registry, honors the ids filter, and drops unknown ids', async () => {
     const { routes, createSession } = await bootWithRoutes()
     const session = createSession()
@@ -614,6 +622,14 @@ test('without the connection face the route never registers, and the watcher dis
     const degraded = await callRoute(routes, {})
     assert.equal(degraded.ok, true, 'a failed cache row skips whole and the route still serves')
     assert.equal(degraded.value?.['cold-session-id'], undefined)
+  })
+
+  test('a non-live session without any cold face serves nothing', async () => {
+    const { routes, listed } = await bootWithRoutes({ noColdFaces: true })
+    listed.push({ header: { id: 'cold-session-id', version: 4, createdAt: 1, cwd: '/tmp', isSeeded: false } })
+    const ok = await callRoute(routes, {})
+    assert.equal(ok.ok, true)
+    assert.deepEqual(ok.value, {})
   })
 
   test('compacts the served timeline to the overview fields and drops hostile members', async () => {
@@ -682,7 +698,7 @@ test('without the connection face the route never registers, and the watcher dis
       },
     })
     ctx.provide('sessionQuery', { listSessions: () => Promise.reject(new Error('scan failed')) })
-    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => undefined })
+    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => {} })
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(plugin, noConfig)
@@ -725,7 +741,7 @@ test('without the connection face the route never registers, and the watcher dis
     const junk = await callRoute(routes, {})
     assert.deepEqual(junk.value?.['cold-session-id'], undefined, 'a junk cache block reads as absence')
 
-    listing = [null, { header: null }, { nope: true }, ...listing as unknown as { header: unknown }[]]
+    listing = [null, { header: null }, { nope: true }, ...listing as { header: unknown }[]]
     cacheResult = { asOfSeq: 5, values: { contextActivity: { days: {} } } }
     const hostileRows = await callRoute(routes, {})
     assert.equal(hostileRows.ok, true, 'null entries and headerless rows skip whole')
@@ -767,8 +783,8 @@ test('without the connection face the route never registers, and the watcher dis
       { header: { id: 'b', version: 4, createdAt: 2, cwd: '/tmp', isSeeded: false } },
     ]
     ctx.provide('sessionQuery', { listSessions: () => Promise.resolve(listed) })
-    ctx.provide('sessions', { get: () => undefined })
-    ctx.provide('sessionProjections', { snapshot: () => undefined })
+    ctx.provide('sessions', { get: () => {} })
+    ctx.provide('sessionProjections', { snapshot: () => {} })
     ctx.provide('sessionProjectionCache', {
       cachedSnapshot: (header: { id: string }) => ({ asOfSeq: 5, values: { contextTimeline: { ok: true, model: header.id } } }),
     })
@@ -777,13 +793,13 @@ test('without the connection face the route never registers, and the watcher dis
       request: () => {},
       coverage: () => ({ complete: true, remaining: 0, failed: 0, running: false, total: 0, covered: 0, unsupported: 0, unreadable: 0 }),
       version: () => version,
-      foldedSince: (marker: number) => ({ version: marker, ids: [], workerIds: [] }),
+      foldedSince: (marker: number) => ({ version: marker, ids: [], cachedIds: [] }),
     })
     watchSnapshotRoute(ctx, backfill)
     await new Promise(resolve => setTimeout(resolve, 2))
     const first = await callRoute(routes, {}) as { ok: boolean; value: Record<string, unknown>; revision?: string }
     assert.ok(typeof first.revision === 'string', 'a full reply carries its revision')
-    const revision = first.revision as string
+    const revision = first.revision
     const unchanged = await callRoute(routes, { revision }) as { ok: boolean; value: unknown; revision?: string; unchanged?: boolean }
     assert.deepEqual(unchanged, { ok: true, value: {}, revision, unchanged: true })
     const subset = await callRoute(routes, { revision, ids: ['a'] }) as { value: Record<string, unknown>; revision?: string }
@@ -810,9 +826,9 @@ test('without the connection face the route never registers, and the watcher dis
       },
     })
     ctx.provide('sessionQuery', { listSessions: () => Promise.resolve([]) })
-    ctx.provide('sessions', { get: () => undefined })
-    ctx.provide('sessionProjections', { snapshot: () => undefined })
-    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => undefined })
+    ctx.provide('sessions', { get: () => {} })
+    ctx.provide('sessionProjections', { snapshot: () => {} })
+    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => {} })
     watchSnapshotRoute(ctx)
     await new Promise(resolve => setTimeout(resolve, 2))
     const first = await callRoute(routes, {}) as { revision?: string }
@@ -828,8 +844,6 @@ test('without the connection face the route never registers, and the watcher dis
     assert.equal(result.error?.code, 'dsh-context/bad-request')
   })
 })
-
-
 
 describe('snapshot ids cap', () => {
   test('an oversized ids list is refused rather than silently truncated', async () => {
